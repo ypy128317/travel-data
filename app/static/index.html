@@ -414,19 +414,18 @@
       <div class="field"><label>预算（元）</label><input id="ai-budget" type="number" value="3000"></div>
       <div class="field"><label>旅行偏好</label><input id="ai-pref" value="美食、历史文化、自然风光" placeholder="如：美食、博物馆、海边、节奏轻松"></div>
     </div>
+    <label for="ai-multi-toggle" style="display:flex;align-items:center;gap:9px;margin-top:12px;padding:10px 13px;background:#fffafc;border:1px solid #fbcfe8;border-radius:9px;cursor:pointer;font-size:13px;color:#be185d">
+      <input type="checkbox" id="ai-multi-toggle" onchange="toggleMultiMode()" style="width:15px;height:15px;accent-color:#be185d;cursor:pointer;flex:none">
+      <span>👨‍👩‍👧‍👦 多人同行 · 每人填偏好，AI 自动折中</span>
+    </label>
+    <div id="multi-travelers" style="display:none">
+      <div class="desc" style="margin:8px 0 10px">家庭 / 朋友出行各有所好？AI 会找共同点、化解分歧，生成一份兼顾所有人的折中行程，并明确告诉每个人「保留了什么、让了什么、换来了什么」。</div>
+      <div id="traveler-list" class="traveler-list"></div>
+      <div style="margin-top:8px"><button class="btn sm ghost" onclick="addTraveler()">＋ 添加同行者</button></div>
+    </div>
     <div class="actions">
       <button class="btn btn-ai" id="btn-ai-plan">生成我的行程</button>
-      <span class="api-tag">POST /api/ai/plan</span>
-    </div>
-  </div>
-  <div class="card" id="group-card" style="border-color:#fbcfe8;background:linear-gradient(180deg,#fffafc,#fff)">
-    <h2>👨‍👩‍👧‍👦 多人协作规划 <span class="api-tag" style="background:#fce7f3;color:#be185d">每人填偏好 · AI 折中</span></h2>
-    <p class="desc">家庭 / 朋友出行各有所好？让每位同行者说出自己想怎么玩，AI 会找共同点、化解分歧，生成一份兼顾所有人的折中行程，并明确告诉每个人「保留了什么、让了什么、换来了什么」。</p>
-    <div id="traveler-list" class="traveler-list"></div>
-    <div class="actions" style="margin-top:10px">
-      <button class="btn sm ghost" onclick="addTraveler()">＋ 添加同行者</button>
-      <button class="btn btn-ai" id="btn-group-plan" onclick="aiGroupPlan()">✦ 生成折中方案</button>
-      <span class="api-tag">POST /api/ai/group-plan</span>
+      <span class="api-tag" id="ai-plan-tag">POST /api/ai/plan</span>
     </div>
   </div>
   <div id="ai-result"></div>

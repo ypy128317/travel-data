@@ -288,7 +288,7 @@ function upgradeSelect(sel){
 function upgradeAllSelects(){ document.querySelectorAll('select').forEach(upgradeSelect); }
 function syncComboOf(id){const s=document.getElementById(id);if(s&&s._syncCombo)s._syncCombo();}
 
-async function api(path, {method='GET', params={}, body, headers={}, timeout=20000}={}){
+async function api(path, {method='GET', params={}, body, headers={}, timeout=45000}={}){
   let url = API + path;
   const q = new URLSearchParams(Object.entries(params).filter(([,v])=>v!=='' && v!=null));
   if (q.toString()) url += '?' + q;
@@ -1153,38 +1153,16 @@ function removeTraveler(i){
   if(list.length<=2){toast('至少需要 2 位同行者');return;}
   list.splice(i,1);renderTravelers();
 }
-let aiGroupBusy=false;
-async function aiGroupPlan(){
-  if(aiGroupBusy)return;
-  const travelers=(window.__travelers||[]).filter(t=>(t.preferences||'').trim());
-  if(travelers.length<2){toast('请至少填写 2 位同行者的偏好');return;}
-  const [aid,city]=document.getElementById('ai-city').value.split('|');
-  const areaId=aid==='kb'?(KB_AREA[city]||2):+aid;
-  const isKb=aid==='kb';
-  const days=+document.getElementById('ai-days').value;
-  const budget=+document.getElementById('ai-budget').value;
-  aiGroupBusy=true;
-  const btn=document.getElementById('btn-group-plan');if(btn)btn.disabled=true;
-  const box=document.getElementById('ai-result');
-  box.innerHTML=`<div class="card"><div class="loading"><span class="spin"></span>AI 正在分析 ${travelers.length} 位同行者的偏好并寻找折中方案…</div>
-    <div class="note" style="margin-top:8px">示例：A 想爬山、B 想逛街、C 预算紧 —— AI 会用「分时段满足 / 相近体验替代」等手法兼顾各方。</div></div>`;
-  try{
-    const r=await api('/api/ai/group-plan',{method:'POST',body:{
-      areaId, city, days, budget, travelers
-    }});
-    if(!r.ok){box.innerHTML=`<div class="card"><div class="empty">生成失败：${esc(JSON.stringify(r.data))}</div></div>`;return;}
-    const d=r.data;
-    d.is_group_plan=true;                 // 标记：让 renderAIPlan 额外渲染折中说明卡片
-    window.__planChat=[];
-    applyPlanContext(d);
-    renderAIPlan(d);
-    box.scrollIntoView({behavior:'smooth',block:'start'});
-    toast('✦ 已为 '+travelers.length+' 位同行者生成折中方案');
-  }catch(e){
-    box.innerHTML=`<div class="card"><div class="empty">请求出错：${esc(e.message||String(e))}</div></div>`;
-  }finally{
-    aiGroupBusy=false;if(btn)btn.disabled=false;
-  }
+// 多人同行开关：在同一张卡片里切换单人 / 多人模式，避免两次规划割裂
+function toggleMultiMode(){
+  const on=!!(document.getElementById('ai-multi-toggle')||{}).checked;
+  const wrap=document.getElementById('multi-travelers');
+  const btn=document.getElementById('btn-ai-plan');
+  const tag=document.getElementById('ai-plan-tag');
+  if(wrap)wrap.style.display=on?'':'none';
+  if(btn)btn.textContent=on?'✦ 生成多人折中行程':'生成我的行程';
+  if(tag)tag.textContent=on?'POST /api/ai/group-plan':'POST /api/ai/plan';
+  if(on)renderTravelers();
 }
 
 let aiPlanBusy=false, aiPlanTimer=null;
@@ -1200,14 +1178,30 @@ async function aiGeneratePlan(){
   const pref=document.getElementById('ai-pref').value;
   const box=document.getElementById('ai-result');
   const t0=Date.now();
-  box.innerHTML=`<div class="card"><div class="loading"><span class="spin"></span>AI 正在结合${isKb?'平台商品 + 旅游攻略知识':'平台真实商品'}规划行程… 已等待 <b id="ai-elapsed" style="color:var(--primary)">0</b> 秒</div><div class="note" style="margin-top:8px">首次生成约需 8-15 秒，请耐心等待，生成期间按钮已锁定，无需重复点击。</div></div>`;
+  // 同一入口按开关分流：单人走 /plan，多人走 /group-plan，结果都进同一个渲染函数
+  const multi=!!(document.getElementById('ai-multi-toggle')||{}).checked;
+  const travelers=multi?(window.__travelers||[]).filter(t=>(t.preferences||'').trim()):[];
+  if(multi&&travelers.length<2){
+    aiPlanBusy=false;if(btn)btn.disabled=false;
+    toast('多人模式请至少填写 2 位同行者的偏好');return;
+  }
+  const loadingTip=multi
+    ?`AI 正在分析 ${travelers.length} 位同行者的偏好并寻找折中方案…`
+    :`AI 正在结合${isKb?'平台商品 + 旅游攻略知识':'平台真实商品'}规划行程…`;
+  box.innerHTML=`<div class="card"><div class="loading"><span class="spin"></span>${loadingTip} 已等待 <b id="ai-elapsed" style="color:var(--primary)">0</b> 秒</div><div class="note" style="margin-top:8px">首次生成约需 8-15 秒，请耐心等待，生成期间按钮已锁定，无需重复点击。</div></div>`;
   aiPlanTimer=setInterval(()=>{const el=document.getElementById('ai-elapsed');if(el)el.textContent=Math.round((Date.now()-t0)/1000);},1000);
   try{
-    const r=await api('/api/ai/plan',{method:'POST',body:{areaId,city, days, budget, preferences:pref,raw_input:pref}});
+    const payload=multi
+      ?{areaId,city,days,budget,travelers}
+      :{areaId,city,days,budget,preferences:pref,raw_input:pref};
+    const r=await api(multi?'/api/ai/group-plan':'/api/ai/plan',{method:'POST',body:payload});
     if(!r.ok){box.innerHTML=`<div class="card"><div class="empty">生成失败：${esc(JSON.stringify(r.data))}</div></div>`;return}
+    if(multi)r.data.is_group_plan=true;   // 标记：让 renderAIPlan 额外渲染折中说明卡片
     window.__planChat=[];   // 新行程：清空微调对话历史
     applyPlanContext(r.data);
     renderAIPlan(r.data);
+    box.scrollIntoView({behavior:'smooth',block:'start'});
+    toast(multi?'✦ 已为 '+travelers.length+' 位同行者生成折中行程':'✦ 行程已生成');
   }catch(e){
     box.innerHTML=`<div class="card"><div class="empty">请求出错：${esc(e.message||String(e))}</div></div>`;
   }finally{
@@ -1862,7 +1856,8 @@ document.querySelectorAll('#steps .step').forEach(s=>s.onclick=()=>{
 });
 document.getElementById('btn-ai-plan').onclick=aiGeneratePlan;
 document.getElementById('btn-ai-chat').onclick=aiChat;
-renderTravelers();   // 初始化多人协作的同行者输入行
+renderTravelers();   // 初始化同行者输入行（默认隐藏，勾选「多人同行」后显示）
+toggleMultiMode();   // 同步初始开关状态
 document.getElementById('btn-kb-search').onclick=doKbSearch;
 document.getElementById('kb-q').addEventListener('keydown',e=>{if(e.key==='Enter')doKbSearch();});
 const _btnOpenMap=document.getElementById('btn-open-map');
