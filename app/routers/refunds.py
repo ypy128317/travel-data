@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
 from ..database import db_cursor, fetch_all, fetch_one
-from ..dependencies import get_current_user_id
+from ..dependencies import get_login_user_id
 from ..errors import bad_request, conflict, not_found
 from ..utils import count_total, format_datetime, local_now, make_no, money, parse_datetime, offset_limit
 
@@ -53,7 +53,7 @@ def create_refund_request(
     body: RefundRequestCreate,
     order_id: Annotated[int, Path(alias="orderId", description="订单 ID，对应 orders.id；必须属于当前请求头用户。")],
     item_id: Annotated[int, Path(alias="itemId", description="订单明细 ID，对应 order_items.id；必须属于当前订单和当前用户。")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     _ensure_order_owned(order_id, current_user_id)
     item = _ensure_order_item_owned(order_id, item_id, current_user_id)
@@ -119,7 +119,7 @@ def create_refund_request(
 
 @router.get("/refund-requests")
 def list_refund_requests(
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
     status_code: Annotated[str | None, Query(alias="statusCode", description=f"退款申请状态筛选，{REFUND_REQUEST_STATUS_ENUM_DESC}")] = None,
     requested_from: Annotated[str | None, Query(alias="requestedFrom", description="退款申请时间下限，格式 YYYY-MM-DD HH:mm:ss 或 YYYY-MM-DDTHH:mm:ss，筛选 requested_at >= requestedFrom。")] = None,
     requested_to: Annotated[str | None, Query(alias="requestedTo", description="退款申请时间上限，格式 YYYY-MM-DD HH:mm:ss 或 YYYY-MM-DDTHH:mm:ss，筛选 requested_at <= requestedTo。")] = None,
@@ -183,7 +183,7 @@ def list_refund_requests(
 @router.get("/refund-requests/{refundRequestId}")
 def get_refund_request_detail(
     refund_request_id: Annotated[int, Path(alias="refundRequestId", description="退款申请 ID，对应 refund_requests.id；必须属于当前请求头用户。")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     row = fetch_one(
         """
@@ -224,7 +224,7 @@ def get_refund_request_detail(
 @router.get("/orders/{orderId}/refund-records")
 def list_order_refund_records(
     order_id: Annotated[int, Path(alias="orderId", description="订单 ID，对应 orders.id；必须属于当前请求头用户。")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     _ensure_order_owned(order_id, current_user_id)
     rows = fetch_all(

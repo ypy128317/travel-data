@@ -30,3 +30,10 @@ MODEL_NAME = os.environ.get("MODEL_NAME", "qwen-flash")
 # JS API 2.0 强制要求 securityJsCode，两个都要配置地图才能加载
 AMAP_KEY = os.environ.get("AMAP_KEY", "").strip()
 AMAP_SECURITY_CODE = os.environ.get("AMAP_SECURITY_CODE", "").strip()
+
+# 阿里云短信认证服务（PNVS）：个人实名即可开通，免签名/模板审核
+# 四项都配齐才会真实发短信，否则页面继续显示 devCode 供演示
+ALIYUN_SMS_ACCESS_KEY_ID = os.environ.get("ALIYUN_SMS_ACCESS_KEY_ID", "").strip()
+ALIYUN_SMS_ACCESS_KEY_SECRET = os.environ.get("ALIYUN_SMS_ACCESS_KEY_SECRET", "").strip()
+ALIYUN_SMS_SIGN_NAME = os.environ.get("ALIYUN_SMS_SIGN_NAME", "").strip()
+ALIYUN_SMS_TEMPLATE_CODE = os.environ.get("ALIYUN_SMS_TEMPLATE_CODE", "").strip()

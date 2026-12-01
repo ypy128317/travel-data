@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from ..config import DEMO_PAYMENT_SIGNATURE
 from ..database import db_cursor, fetch_all, fetch_one
-from ..dependencies import get_current_user_id
+from ..dependencies import get_login_user_id
 from ..errors import bad_request, conflict, not_found, unauthorized
 from ..utils import (
     format_datetime,
@@ -1142,7 +1142,7 @@ def close_expired_pending_orders(limit: int = 100) -> dict[str, int]:
 @router.post("/orders")
 def create_order(
     body: OrderCreateRequest,
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     if body.orderTypeCode not in VALID_PRODUCT_TYPES:
         raise bad_request("orderTypeCode 不合法")
@@ -1455,7 +1455,7 @@ def create_order(
 
 @router.get("/orders")
 def list_orders(
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
     status_code: Annotated[
         str | None,
         Query(
@@ -1552,7 +1552,7 @@ def get_order_detail(
             description="订单 ID，对应 orders.id；必须属于当前请求头用户。",
         ),
     ],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     order = _ensure_order_owned(order_id, current_user_id)
     items = _order_items(order_id)
@@ -1667,7 +1667,7 @@ def cancel_order(
             description="订单 ID，对应 orders.id；必须属于当前请求头用户且订单为待支付状态。",
         ),
     ],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     order = _ensure_order_owned(order_id, current_user_id)
     if order["status_code"] != "pending_payment":
@@ -1771,7 +1771,7 @@ def pay_order(
             description="订单 ID，对应 orders.id；必须属于当前请求头用户且订单为待支付状态。",
         ),
     ],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     if body.paymentMethodCode not in PAYMENT_METHODS:
         raise bad_request("paymentMethodCode 不合法")
@@ -1953,7 +1953,7 @@ def get_payment(
             description="支付记录 ID，对应 payments.id；必须属于当前请求头用户。",
         ),
     ],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     payment = _ensure_payment_owned(payment_id, current_user_id)
     return _payment_status_payload(payment)
@@ -1969,7 +1969,7 @@ def close_payment(
             description="支付记录 ID，对应 payments.id；必须属于当前请求头用户，且支付状态为 pending。",
         ),
     ],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     if not body.closeReason.strip():
         raise bad_request("closeReason 不能为空")
@@ -2019,7 +2019,7 @@ def list_order_payments(
             description="订单 ID，对应 orders.id；必须属于当前请求头用户。",
         ),
     ],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     _ensure_order_owned(order_id, current_user_id)
     rows = fetch_all(

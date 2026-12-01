@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
 from ..database import db_cursor, fetch_all, fetch_one
-from ..dependencies import get_current_user_id
+from ..dependencies import get_login_user_id
 from ..errors import bad_request, conflict, not_found
 from ..utils import count_total, local_now, masked_identity, normalize_identity, offset_limit
 
@@ -49,7 +49,7 @@ def _get_traveler_owned(traveler_id: int, current_user_id: int) -> dict[str, Any
 
 
 @router.get("/me")
-def get_me(current_user_id: Annotated[int, Depends(get_current_user_id)]):
+def get_me(current_user_id: Annotated[int, Depends(get_login_user_id)]):
     row = fetch_one(
         """
         SELECT
@@ -91,7 +91,7 @@ def get_me(current_user_id: Annotated[int, Depends(get_current_user_id)]):
 
 @router.get("/me/travelers")
 def get_me_travelers(
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
     page_no: Annotated[int, Query(alias="pageNo", description="页码，从 1 开始；小于 1 时服务端按 1 处理。")] = 1,
     page_size: Annotated[int, Query(alias="pageSize", description="每页数量，默认 20；服务端最大限制为 100。")] = 20,
 ):
@@ -141,7 +141,7 @@ def get_me_travelers(
 @router.post("/me/travelers")
 def create_traveler(
     body: TravelerCreateRequest,
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     if body.genderCode not in {"male", "female"}:
         raise bad_request("genderCode 只能为 male 或 female")
@@ -215,7 +215,7 @@ def _has_in_progress_trip(traveler_id: int, current_user_id: int) -> bool:
 def update_traveler(
     body: TravelerUpdateRequest,
     traveler_id: Annotated[int, Path(alias="travelerId", description="常用出行人 ID，必须属于当前请求头用户。")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     traveler = _get_traveler_owned(traveler_id, current_user_id)
     if body.genderCode not in {"male", "female"}:
@@ -296,7 +296,7 @@ def update_traveler(
 @router.delete("/me/travelers/{travelerId}")
 def delete_traveler(
     traveler_id: Annotated[int, Path(alias="travelerId", description="常用出行人 ID，必须属于当前请求头用户；删除时执行逻辑停用。")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     traveler = _get_traveler_owned(traveler_id, current_user_id)
     if traveler["status_code"] == "inactive":
@@ -326,7 +326,7 @@ def delete_traveler(
 
 
 @router.get("/me/member-account")
-def get_member_account(current_user_id: Annotated[int, Depends(get_current_user_id)]):
+def get_member_account(current_user_id: Annotated[int, Depends(get_login_user_id)]):
     row = fetch_one(
         """
         SELECT user_id, member_level_code, points_balance, total_points, growth_value,
@@ -351,7 +351,7 @@ def get_member_account(current_user_id: Annotated[int, Depends(get_current_user_
 
 @router.get("/me/point-ledger")
 def get_point_ledger(
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
     page_no: Annotated[int, Query(alias="pageNo", description="页码，从 1 开始；小于 1 时服务端按 1 处理。")] = 1,
     page_size: Annotated[int, Query(alias="pageSize", description="每页数量，默认 20；服务端最大限制为 100。")] = 20,
     ledger_type_code: Annotated[str | None, Query(alias="ledgerTypeCode", description=f"积分流水类型编码，{LEDGER_TYPE_ENUM_DESC}")] = None,

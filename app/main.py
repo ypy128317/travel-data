@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from .config import APP_PORT, AMAP_KEY, AMAP_SECURITY_CODE
 from .database import fetch_all, fetch_one
-from .routers import admin, ai, guides, orders, products, refunds, users
+from .routers import admin, ai, auth, guides, orders, products, refunds, users
 
 app = FastAPI(
     title="云游旅行 · AI 旅行规划 API",
@@ -27,6 +27,7 @@ app.include_router(refunds.router)
 app.include_router(ai.router)
 app.include_router(guides.router)
 app.include_router(admin.router)
+app.include_router(auth.router)
 
 
 

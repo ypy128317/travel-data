@@ -32,7 +32,12 @@ FRONTEND_FILES = [
 # 后端：打进镜像的 Python 源码（改动才需要重建）
 BACKEND_FILES = [
     ("app/routers/ai.py", "app/routers/ai.py"),
+    ("app/routers/auth.py", "app/routers/auth.py"),
     ("app/routers/guides.py", "app/routers/guides.py"),
+    ("app/routers/orders.py", "app/routers/orders.py"),
+    ("app/routers/users.py", "app/routers/users.py"),
+    ("app/routers/refunds.py", "app/routers/refunds.py"),
+    ("app/dependencies.py", "app/dependencies.py"),
     ("app/main.py", "app/main.py"),
     ("app/knowledge.py", "app/knowledge.py"),
     ("app/config.py", "app/config.py"),

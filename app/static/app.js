@@ -142,6 +142,111 @@ function restoreCtx(){
 }
 function saveCtx(){try{localStorage.setItem(CTX_KEY,JSON.stringify(CTX));}catch(e){}}
 const currentUid=()=>String(CTX.userId||1);
+
+/* ==================== 登录 / 注册 ==================== */
+const AUTH_KEY='yunyou_auth_v1';
+const AUTH={token:'', userId:null, nickname:''};
+function restoreAuth(){
+  try{const s=localStorage.getItem(AUTH_KEY);if(s)Object.assign(AUTH,JSON.parse(s));}catch(e){}
+}
+function saveAuth(){try{localStorage.setItem(AUTH_KEY,JSON.stringify(AUTH));}catch(e){}}
+function authToken(){return AUTH.token||'';}
+function isLoggedIn(){return !!(AUTH.token && AUTH.userId);}
+const LOGIN_PANELS=['trade','guides','member','refund'];  // 这些面板登录后才能用
+let pendingPanel='';
+function renderAuthSlot(){
+  const slot=document.getElementById('auth-slot');
+  if(slot){
+    if(isLoggedIn()){
+      const initial=(AUTH.nickname||'U').slice(0,1).toUpperCase();
+      slot.innerHTML='<span class="auth-user"><span class="auth-avatar">'+esc(initial)+'</span>'+esc(AUTH.nickname||('用户'+AUTH.userId))+
+        '<button class="auth-logout" onclick="doLogout()" title="退出登录">退出</button></span>';
+    }else{
+      slot.innerHTML='<button class="auth-btn" onclick="openAuth()">🔑 登录 / 注册</button>';
+    }
+  }
+  // 导航上的锁标识：未登录显示 🔒，登录后消失
+  document.querySelectorAll('nav button').forEach(b=>{
+    if(!LOGIN_PANELS.includes(b.dataset.panel))return;
+    const locked=!isLoggedIn();
+    b.classList.toggle('locked',locked);
+    const tag=b.querySelector('.lock-tag');
+    if(locked&&!tag)b.insertAdjacentHTML('beforeend',' <span class="lock-tag">🔒</span>');
+    if(!locked&&tag)tag.remove();
+  });
+}
+/** 登录门禁：未登录时弹登录框并提示，返回 false 表示应中断当前操作 */
+function requireLogin(feature){
+  if(isLoggedIn())return true;
+  openAuth();
+  authShowErr('🔒 '+(feature||'该功能')+'需要先登录，请登录或注册后重试');
+  return false;
+}
+function openAuth(){
+  switchAuthTab('login');
+  document.getElementById('auth-overlay').classList.add('open');
+}
+function closeAuth(){document.getElementById('auth-overlay').classList.remove('open');}
+let authTab='login';
+function switchAuthTab(tab){
+  authTab=tab;
+  document.getElementById('auth-tab-login').classList.toggle('active',tab==='login');
+  document.getElementById('auth-tab-register').classList.toggle('active',tab==='register');
+  document.getElementById('auth-title').textContent=tab==='login'?'欢迎回来':'创建账号';
+  document.getElementById('auth-subtitle').textContent=tab==='login'?'登录后可用真实账号身份下单、查看会员积分':'注册即得 100 积分，开启完整旅程';
+  document.getElementById('auth-submit').textContent=tab==='login'?'登录':'注册并登录';
+  document.getElementById('auth-hint').textContent=tab==='login'
+    ?'演示账号：13000000001 / 密码 123456（也可直接注册新账号）'
+    :'手机号作登录账号，密码至少 6 位；邮箱可留空。';
+  const err=document.getElementById('auth-err');err.className='auth-err';err.textContent='';
+  const f=document.getElementById('auth-fields');
+  if(tab==='login'){
+    f.innerHTML='<div><label>手机号 / 邮箱</label><input id="auth-account" placeholder="13000000001" autocomplete="username"></div>'+
+      '<div><label>密码</label><input id="auth-password" type="password" placeholder="请输入密码" autocomplete="current-password"></div>';
+  }else{
+    f.innerHTML='<div><label>昵称（选填）</label><input id="auth-nickname" placeholder="怎么称呼你"></div>'+
+      '<div><label>手机号 *</label><input id="auth-phone" placeholder="11 位手机号" inputmode="numeric" maxlength="11"></div>'+
+      '<div><label>邮箱（选填）</label><input id="auth-email" placeholder="you@example.com"></div>'+
+      '<div><label>密码 *</label><input id="auth-password" type="password" placeholder="至少 6 位" autocomplete="new-password"></div>';
+  }
+}
+function authShowErr(msg){const e=document.getElementById('auth-err');e.textContent=msg;e.className='auth-err show';}
+async function submitAuth(){
+  const btn=document.getElementById('auth-submit');
+  const pwd=(document.getElementById('auth-password')||{}).value||'';
+  let path,body;
+  if(authTab==='login'){
+    const account=((document.getElementById('auth-account')||{}).value||'').trim();
+    if(!account||!pwd){authShowErr('请输入账号和密码');return;}
+    path='/api/auth/login';body={account,password:pwd};
+  }else{
+    const phone=((document.getElementById('auth-phone')||{}).value||'').trim();
+    const nickname=(document.getElementById('auth-nickname')||{}).value||'';
+    const email=(document.getElementById('auth-email')||{}).value||'';
+    if(!/^1\d{10}$/.test(phone)){authShowErr('请输入 11 位手机号');return;}
+    if(pwd.length<6){authShowErr('密码至少 6 位');return;}
+    path='/api/auth/register';body={phone,password:pwd,nickname:nickname.trim(),email:email.trim()};
+  }
+  btn.disabled=true;btn.textContent='处理中…';
+  const r=await api(path,{method:'POST',body});
+  btn.disabled=false;btn.textContent=authTab==='login'?'登录':'注册并登录';
+  if(!r.ok){authShowErr((r.data&&(r.data.detail||r.data.message))||'操作失败，请重试');return;}
+  AUTH.token=r.data.token;
+  AUTH.userId=r.data.user.userId;
+  AUTH.nickname=r.data.user.nickname;
+  saveAuth();
+  setCtx({userId:AUTH.userId});   // 全站业务身份切到登录用户
+  renderAuthSlot();
+  closeAuth();
+  toast(authTab==='login'?'✓ 登录成功，欢迎回来':'✓ 注册成功，已送 100 积分');
+  if(pendingPanel){const dest=pendingPanel;pendingPanel='';setTimeout(()=>switchPanel(dest),150);}
+}
+async function doLogout(){
+  await api('/api/auth/logout',{method:'POST'});
+  AUTH.token='';AUTH.userId=null;AUTH.nickname='';
+  saveAuth();renderAuthSlot();
+  toast('已退出登录，当前为游客模式');
+}
 function toast(msg){
   let t=document.getElementById('app-toast');
   if(!t){t=document.createElement('div');t.id='app-toast';t.className='app-toast';document.body.appendChild(t);}
@@ -296,6 +401,9 @@ async function api(path, {method='GET', params={}, body, headers={}, timeout=450
   const ctrl = (typeof AbortController!=='undefined') ? new AbortController() : null;
   const timer = ctrl ? setTimeout(()=>ctrl.abort(), timeout) : null;
   const opt = {method, headers:{'Content-Type':'application/json',...headers}};
+  // 登录后自动带令牌：全站接口用真实账号身份，未登录则走游客模式（X-User-Id）
+  const tk = (typeof authToken==='function') ? authToken() : '';
+  if (tk && !('Authorization' in headers)) opt.headers.Authorization = 'Bearer ' + tk;
   if (body) opt.body = JSON.stringify(body);
   if (ctrl) opt.signal = ctrl.signal;
   try{
@@ -368,6 +476,7 @@ async function doSearch(){
 
 /* 从搜索卡片一键下单：解析参数 → 调 suggest → 填入交易演示 */
 async function buyThis(i){
+  if(!requireLogin('下单购买'))return;
   const x=window._lastList[i], cfg=TYPES[currentType], p=window._lastParams||{};
   const dateKey={hotel:'checkInDate',scenic:'travelDate',flight:'departureDate',train:'departureDate',bus:'departureDate',transfer:'businessDate'}[currentType];
   const payload={
@@ -503,6 +612,7 @@ function tradeResp(box,{ok,data}){
   box.innerHTML=`<div class="result-head"><h3>响应</h3><span class="badge ${ok?'ok':'err'}">${ok?'成功':'失败'}</span></div><div class="resp">${esc(JSON.stringify(data,null,2))}</div>`;
 }
 async function createOrder(){
+  if(!requireLogin('创建订单'))return;
   const type=document.getElementById('t-type').value;
   const pid=+document.getElementById('t-pid').value;
   const pname=document.getElementById('t-pname').value;
@@ -554,6 +664,7 @@ async function createOrder(){
 }
 const REQUIRES_TRAVELER=new Set(['flight_cabin','train_seat','bus_seat']);
 async function startPay(){
+  if(!requireLogin('发起支付'))return;
   const method=document.getElementById('t-paymethod').value, client=document.getElementById('t-client').value;
   const box=document.getElementById('t-resp'); box.innerHTML='<div class="loading"><span class="spin"></span>处理中...</div>';
   const r=await api(`/api/v1/orders/${trade.orderId}/pay`,{method:'POST',body:{paymentMethodCode:method,clientType:client},headers:{'X-User-Id':trade.user}});
@@ -566,6 +677,7 @@ async function startPay(){
   }
 }
 async function payCallback(){
+  if(!requireLogin('支付回调'))return;
   const status=document.getElementById('t-cbstatus').value, method=document.getElementById('t-cbmethod').value;
   const body={paymentNo:trade.paymentNo,orderId:trade.orderId,paymentMethodCode:method,amount:trade.amount,statusCode:status,paidAt:status==='success'?'2026-11-19 10:45:00':null};
   const box=document.getElementById('t-resp'); box.innerHTML='<div class="loading"><span class="spin"></span>处理中...</div>';
@@ -652,6 +764,7 @@ function travBody(){return {
   birthDate:document.getElementById('tv-birth').value||null,
   phone:document.getElementById('tv-phone').value||null};}
 async function saveTraveler(id){
+  if(!requireLogin('管理出行人'))return;
   const u=currentUid();
   const body=travBody(); if(id) body.statusCode='active';
   const r=await api(id?`/api/v1/me/travelers/${id}`:'/api/v1/me/travelers',{method:id?'PUT':'POST',body,headers:{'X-User-Id':u}});
@@ -665,6 +778,7 @@ async function editTraveler(id){
   if(t){travForm(t);document.getElementById('trav-form').scrollIntoView({behavior:'smooth',block:'nearest'});}
 }
 async function delTraveler(id){
+  if(!requireLogin('管理出行人'))return;
   if(!confirm('确定删除该出行人？'))return;
   const u=currentUid();
   const r=await api(`/api/v1/me/travelers/${id}`,{method:'DELETE',headers:{'X-User-Id':u}});
@@ -706,6 +820,7 @@ function pickRefundItem(){
   document.getElementById('refund-amount').value=Number(x.remainingAmount).toFixed(2);
 }
 async function createRefund(){
+  if(!requireLogin('发起退款'))return;
   const u=currentUid();
   const oid=document.getElementById('refund-order').value, iid=document.getElementById('refund-item').value;
   const amount=+document.getElementById('refund-amount').value;
@@ -938,11 +1053,17 @@ async function agentPlan(){
     renderAgentSteps('done');
     await sleep(300);
 
-    // 步骤2：生成行程（复用真实 AI 接口）
+    // 步骤2：生成行程（多人开关打开时走折中接口，两个入口共用同一开关）
     renderAgentSteps('doing','plan');
     const areaId=KB_AREA[info.city]||info.areaId||2;
-    const r=await api('/api/ai/plan',{method:'POST',body:{areaId,city:info.city,days:info.days,budget:info.budget,preferences:info.pref,raw_input:q}});
+    const multi=collectMulti();
+    if(!multi.valid){renderAgentSteps('done');toast('多人模式请至少填写 2 位同行者的偏好');return;}
+    const payload=multi.on
+      ?{areaId,city:info.city,days:info.days,budget:info.budget,travelers:multi.travelers}
+      :{areaId,city:info.city,days:info.days,budget:info.budget,preferences:info.pref,raw_input:q};
+    const r=await api(multi.on?'/api/ai/group-plan':'/api/ai/plan',{method:'POST',body:payload});
     if(!r.ok){renderAgentSteps('done');toast('行程生成失败，请重试');return;}
+    if(multi.on)r.data.is_group_plan=true;   // 让结果渲染折中说明卡片
     window.__planChat=[];
     applyPlanContext(r.data);
     renderAIPlan(r.data);
@@ -1084,6 +1205,7 @@ function insertAgentFlights(match,city){
 }
 /* 预订联程：依次把两段航班带入收银台（第一段下单后提示继续第二段） */
 async function agentBuyConnecting(idx){
+  if(!requireLogin('下单购买'))return;
   const combo=(window.__agentFlightMatch?.connecting||[])[idx];
   if(!combo||!combo.legs?.length){toast('联程信息已过期，请重新匹配');return;}
   const first=combo.legs[0];
@@ -1105,6 +1227,7 @@ async function refreshAgentFlights(){
   toast(n?('已匹配 '+CITYNAME(ctx.departId)+' → '+ctx.destName+' 的 '+n+' 个航班方案'):('暂无飞往'+ctx.destName+'的航班，可换出发城市再试'));
 }
 async function agentBuyFlight(depId){
+  if(!requireLogin('下单购买'))return;
   const f=(window.__agentFlights||[]).find(x=>x.departureId===depId);if(!f)return;
   // 关键修复：departureId 是"班次ID"，不是可下单的"舱位库存ID"。
   // 必须走 order-suggest 让后端把班次ID转换成正确的舱位商品ID + 出行人，
@@ -1158,11 +1281,15 @@ function toggleMultiMode(){
   const on=!!(document.getElementById('ai-multi-toggle')||{}).checked;
   const wrap=document.getElementById('multi-travelers');
   const btn=document.getElementById('btn-ai-plan');
-  const tag=document.getElementById('ai-plan-tag');
   if(wrap)wrap.style.display=on?'':'none';
   if(btn)btn.textContent=on?'✦ 生成多人折中行程':'生成我的行程';
-  if(tag)tag.textContent=on?'POST /api/ai/group-plan':'POST /api/ai/plan';
   if(on)renderTravelers();
+}
+// 读取多人开关与同行者（一句话规划和表单规划共用）
+function collectMulti(){
+  const on=!!(document.getElementById('ai-multi-toggle')||{}).checked;
+  const travelers=on?(window.__travelers||[]).filter(t=>(t.preferences||'').trim()):[];
+  return {on,travelers,valid:!on||travelers.length>=2};
 }
 
 let aiPlanBusy=false, aiPlanTimer=null;
@@ -1178,30 +1305,29 @@ async function aiGeneratePlan(){
   const pref=document.getElementById('ai-pref').value;
   const box=document.getElementById('ai-result');
   const t0=Date.now();
-  // 同一入口按开关分流：单人走 /plan，多人走 /group-plan，结果都进同一个渲染函数
-  const multi=!!(document.getElementById('ai-multi-toggle')||{}).checked;
-  const travelers=multi?(window.__travelers||[]).filter(t=>(t.preferences||'').trim()):[];
-  if(multi&&travelers.length<2){
+  // 按上方共用开关分流：单人走 /plan，多人走 /group-plan，结果都进同一个渲染函数
+  const multi=collectMulti();
+  if(!multi.valid){
     aiPlanBusy=false;if(btn)btn.disabled=false;
     toast('多人模式请至少填写 2 位同行者的偏好');return;
   }
-  const loadingTip=multi
-    ?`AI 正在分析 ${travelers.length} 位同行者的偏好并寻找折中方案…`
+  const loadingTip=multi.on
+    ?`AI 正在分析 ${multi.travelers.length} 位同行者的偏好并寻找折中方案…`
     :`AI 正在结合${isKb?'平台商品 + 旅游攻略知识':'平台真实商品'}规划行程…`;
   box.innerHTML=`<div class="card"><div class="loading"><span class="spin"></span>${loadingTip} 已等待 <b id="ai-elapsed" style="color:var(--primary)">0</b> 秒</div><div class="note" style="margin-top:8px">首次生成约需 8-15 秒，请耐心等待，生成期间按钮已锁定，无需重复点击。</div></div>`;
   aiPlanTimer=setInterval(()=>{const el=document.getElementById('ai-elapsed');if(el)el.textContent=Math.round((Date.now()-t0)/1000);},1000);
   try{
-    const payload=multi
-      ?{areaId,city,days,budget,travelers}
+    const payload=multi.on
+      ?{areaId,city,days,budget,travelers:multi.travelers}
       :{areaId,city,days,budget,preferences:pref,raw_input:pref};
-    const r=await api(multi?'/api/ai/group-plan':'/api/ai/plan',{method:'POST',body:payload});
+    const r=await api(multi.on?'/api/ai/group-plan':'/api/ai/plan',{method:'POST',body:payload});
     if(!r.ok){box.innerHTML=`<div class="card"><div class="empty">生成失败：${esc(JSON.stringify(r.data))}</div></div>`;return}
-    if(multi)r.data.is_group_plan=true;   // 标记：让 renderAIPlan 额外渲染折中说明卡片
+    if(multi.on)r.data.is_group_plan=true;   // 标记：让 renderAIPlan 额外渲染折中说明卡片
     window.__planChat=[];   // 新行程：清空微调对话历史
     applyPlanContext(r.data);
     renderAIPlan(r.data);
     box.scrollIntoView({behavior:'smooth',block:'start'});
-    toast(multi?'✦ 已为 '+travelers.length+' 位同行者生成折中行程':'✦ 行程已生成');
+    toast(multi.on?'✦ 已为 '+multi.travelers.length+' 位同行者生成折中行程':'✦ 行程已生成');
   }catch(e){
     box.innerHTML=`<div class="card"><div class="empty">请求出错：${esc(e.message||String(e))}</div></div>`;
   }finally{
@@ -1378,6 +1504,7 @@ function renderAIPlan(d){
 }
 /* AI 推荐商品 → 跳到下单：refId 已是房型/票种/服务ID，直接构造 suggest 结果 */
 async function aiBuy(refId,type,name){
+  if(!requireLogin('下单购买'))return;
   const typeMap={hotel:'hotel_room',scenic:'scenic_ticket',transfer:'transfer_service'};
   const ptype=typeMap[type]||type||'hotel_room';
   const item={productTypeCode:ptype,productId:+refId,productName:name,quantity:1};
@@ -1548,6 +1675,13 @@ function setFlow(stage){
   return activePanel;
 }
 function switchPanel(p){
+  // 登录门禁：交易 / 会员 / 退款 必须先登录，弹登录框并记录目标，登录后自动跳转
+  if(LOGIN_PANELS.includes(p)&&!isLoggedIn()){
+    pendingPanel=p;
+    openAuth();
+    authShowErr('🔒 '+(p==='trade'?'交易收银台':p==='guides'?'真人导游':p==='member'?'会员中心':'售后退款')+'需要登录后使用，请先登录或注册');
+    return;
+  }
   document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x.dataset.panel===p));
   document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
   const el=document.getElementById('panel-'+p); if(el)el.classList.add('active');
@@ -1669,6 +1803,7 @@ function calcBookingTotal(){
 }
 function closeBookingModal(){document.getElementById('booking-mask').classList.remove('show');}
 async function submitBooking(){
+  if(!requireLogin('预约导游'))return;
   if(!BOOKING_GUIDE){toast('导游信息丢失，请重新选择');return}
   const body={
     guideId:BOOKING_GUIDE.guideId,
@@ -1964,6 +2099,8 @@ function downloadPoster(){
 }
 
 restoreCtx();          // 恢复上次演示的会话状态
+restoreAuth();         // 恢复登录态
+renderAuthSlot();      // 渲染登录入口/用户信息
 syncUidInputs(currentUid());
 renderCtxBar();
 comboInit();

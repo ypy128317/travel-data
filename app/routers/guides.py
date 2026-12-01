@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
 from ..database import db_cursor, fetch_all, fetch_one
-from ..dependencies import get_current_user_id
+from ..dependencies import get_login_user_id
 from ..errors import bad_request, conflict, not_found
 from ..utils import fix_mojibake, format_date, format_datetime, local_now, make_no, money, parse_date
 
@@ -115,6 +115,7 @@ _BOOKING_SELECT = """
 
 @router.get("/guides")
 def list_guides(
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
     area_id: Annotated[int | None, Query(alias="areaId", description="服务城市 area_id")] = None,
     city_name: Annotated[str | None, Query(alias="cityName", description="城市名模糊匹配")] = None,
     level_code: Annotated[str | None, Query(alias="levelCode", description="等级筛选：gold/senior/standard")] = None,
@@ -154,6 +155,7 @@ def list_guides(
 @router.get("/guides/{guideId}")
 def get_guide_detail(
     guide_id: Annotated[int, Path(alias="guideId", description="导游 ID")],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     row = fetch_one("SELECT * FROM guides WHERE id = %s", (guide_id,))
     if row is None:
@@ -162,7 +164,10 @@ def get_guide_detail(
 
 
 @router.post("/guides/match")
-def match_guides(body: dict[str, Any]):
+def match_guides(
+    body: dict[str, Any],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
     """按城市 + 偏好关键词匹配导游（供 AI 行程一键匹配）。返回带匹配分的列表。"""
     city = str(body.get("city") or "").replace("市", "").replace("省", "")
     pref = str(body.get("preferences") or "")
@@ -199,7 +204,7 @@ def match_guides(body: dict[str, Any]):
 @router.post("/guide-bookings")
 def create_booking(
     body: BookingCreateRequest,
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     """创建导游预约单：金额 = 导游日单价 × 天数，状态 pending。"""
     service_date = parse_date(body.serviceDate, "serviceDate")
@@ -249,7 +254,7 @@ def create_booking(
 
 @router.get("/guide-bookings")
 def list_bookings(
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
     status_code: Annotated[str | None, Query(alias="statusCode", description="状态筛选")] = None,
 ):
     """当前用户的导游预约列表。"""
@@ -269,7 +274,7 @@ def list_bookings(
 @router.get("/guide-bookings/{bookingId}")
 def get_booking_detail(
     booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     row = fetch_one(
         _BOOKING_SELECT + " WHERE b.id = %s AND b.user_id = %s",
@@ -284,7 +289,7 @@ def get_booking_detail(
 def cancel_booking(
     body: BookingCancelRequest,
     booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     now = local_now()
     with db_cursor() as (_, cursor):
@@ -316,7 +321,7 @@ def cancel_booking(
 def confirm_booking(
     body: BookingConfirmRequest,
     booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
-    current_user_id: Annotated[int, Depends(get_current_user_id)],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
     """演示导游接单确认（答辩可模拟导游侧操作）。"""
     now = local_now()
