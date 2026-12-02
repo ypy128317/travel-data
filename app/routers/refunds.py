@@ -117,6 +117,112 @@ def create_refund_request(
     }
 
 
+class RefundAllRequest(BaseModel):
+    reason: str = Field(default="", description="整单退款原因。")
+
+
+@router.post("/orders/{orderId}/refund-all")
+def create_refund_all(
+    body: RefundAllRequest,
+    order_id: Annotated[int, Path(alias="orderId", description="订单 ID；联程/多明细订单一次退全款。")],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """整单退款：一次为该订单所有剩余可退明细创建退款申请。
+
+    联程航班等「一单多明细、一次支付」的订单，逐条明细单独退款会漏退，
+    这里在同一事务里遍历全部明细：已全额退过的、已有在途申请的自动跳过，
+    其余按各自剩余可退金额发起申请，返回整单合计供前端展示。
+    """
+    _ensure_order_owned(order_id, current_user_id)
+    items = fetch_all(
+        """
+        SELECT id, product_name, sale_amount, status_code
+        FROM order_items
+        WHERE order_id = %s AND user_id = %s
+          AND status_code IN ('paid', 'ticketed', 'completed')
+        ORDER BY id
+        """,
+        (order_id, current_user_id),
+    )
+    if not items:
+        raise conflict("该订单没有可退明细")
+
+    state_rows = fetch_all(
+        """
+        SELECT oi.id AS itemId,
+               COALESCE(r.refunded, 0) AS refunded,
+               COALESCE(p.pending, 0) AS pending
+        FROM order_items oi
+        LEFT JOIN (
+            SELECT order_item_id, SUM(amount) AS refunded
+            FROM refund_records WHERE status_code = 'success' GROUP BY order_item_id
+        ) r ON r.order_item_id = oi.id
+        LEFT JOIN (
+            SELECT order_item_id, SUM(requested_amount) AS pending
+            FROM refund_requests WHERE status_code IN ('pending', 'approved')
+            GROUP BY order_item_id
+        ) p ON p.order_item_id = oi.id
+        WHERE oi.order_id = %s AND oi.user_id = %s
+        """,
+        (order_id, current_user_id),
+    )
+    state = {int(row["itemId"]): row for row in state_rows}
+
+    now = local_now()
+    created: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+    total_new = 0.0
+    total_in_progress = 0.0
+    with db_cursor() as (_, cursor):
+        for idx, item in enumerate(items, 1):
+            item_id = int(item["id"])
+            st = state.get(item_id, {})
+            refunded = float(st.get("refunded") or 0)
+            pending = float(st.get("pending") or 0)
+            remaining = round(float(item["sale_amount"]) - refunded, 2)
+            base = {
+                "orderItemId": item_id,
+                "productName": item["product_name"],
+                "saleAmount": money(item["sale_amount"]),
+            }
+            if remaining <= 0:
+                skipped.append({**base, "reason": "该明细已全额退款"})
+                continue
+            if pending > 0:
+                total_in_progress += pending
+                skipped.append({**base, "reason": "已有进行中的退款申请", "pendingAmount": money(pending)})
+                continue
+            refund_no = f"{make_no('RR')}{idx}"
+            cursor.execute(
+                """
+                INSERT INTO refund_requests (
+                    refund_request_no, order_id, order_item_id, user_id, requested_amount,
+                    approved_amount, status_code, requested_at, processed_at, created_at, updated_at
+                ) VALUES (%s, %s, %s, %s, %s, NULL, 'pending', %s, NULL, %s, %s)
+                """,
+                (refund_no, order_id, item_id, current_user_id, remaining, now, now, now),
+            )
+            total_new += remaining
+            created.append({
+                **base,
+                "refundRequestId": cursor.lastrowid,
+                "refundRequestNo": refund_no,
+                "requestedAmount": money(remaining),
+                "statusCode": "pending",
+            })
+    return {
+        "orderId": order_id,
+        "orderItemCount": len(items),
+        "orderTotalAmount": money(sum(float(i["sale_amount"]) for i in items)),
+        "requestedAmount": money(total_new),
+        "inProgressAmount": money(total_in_progress),
+        "createdCount": len(created),
+        "skippedCount": len(skipped),
+        "items": created,
+        "skipped": skipped,
+    }
+
+
 @router.get("/refund-requests")
 def list_refund_requests(
     current_user_id: Annotated[int, Depends(get_login_user_id)],

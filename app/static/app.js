@@ -759,12 +759,22 @@ async function gotoRefundWithOrder(){
   switchPanel('refund');
   document.getElementById('refund-uid').value=u;
   await loadRefundableItems();
-  // 优先选中刚支付的可退明细
+  // 联程/多明细订单优先走「整单退款」，不再只带入第一条明细
+  const picker=document.getElementById('refund-picker');
+  const opts=[...picker.options];
+  const allIdx=opts.findIndex(o=>o.value===`all:${trade.orderId}`);
+  if(allIdx>=0){
+    picker.selectedIndex=allIdx;
+    syncComboOf('refund-picker');
+    pickRefundItem();
+    return;
+  }
+  // 单明细订单：优先选中刚支付的可退明细
   const items=r.data.items||[];
   const paid=items.find(it=>['paid','ticketed','completed'].includes(it.statusCode));
   if(paid){
-    const opts=[...document.getElementById('refund-picker').options];
-    const idx=opts.findIndex(o=>String(o.value)!==''&&REFUNDABLE_ITEMS[+o.value]?.itemId===paid.orderItemId);
+    const singleOpts=[...document.getElementById('refund-picker').options];
+    const idx=singleOpts.findIndex(o=>String(o.value)!==''&&REFUNDABLE_ITEMS[+o.value]?.itemId===paid.orderItemId);
     if(idx>=0){
       document.getElementById('refund-picker').selectedIndex=idx;
       syncComboOf('refund-picker');
@@ -863,15 +873,40 @@ async function loadRefundableItems(){
     syncComboOf('refund-picker');
     return;
   }
-  sel.innerHTML='<option value="">— 请选择一条可退明细 —</option>'+REFUNDABLE_ITEMS.map((x,i)=>
-    `<option value="${i}">订单#${x.orderId} · 明细#${x.itemId} · ${esc(x.productName)} · 可退 ¥${Number(x.remainingAmount).toFixed(2)}</option>`
+  // 按订单分组：多明细订单（联程「一单两段」）额外提供「整单退款」，避免只退第一段
+  const groups={};
+  REFUNDABLE_ITEMS.forEach((x,i)=>{(groups[x.orderId]=groups[x.orderId]||[]).push(i);});
+  let html='<option value="">— 请选择退款方式 —</option>';
+  Object.keys(groups).forEach(oid=>{
+    const idxs=groups[oid];
+    if(idxs.length<2)return;
+    const total=idxs.reduce((s,i)=>s+Number(REFUNDABLE_ITEMS[i].saleAmount||0),0);
+    html+=`<option value="all:${oid}">【整单退款】订单#${oid} · ${idxs.length} 项合计 ¥${total.toFixed(2)}</option>`;
+  });
+  html+=REFUNDABLE_ITEMS.map((x,i)=>
+    `<option value="${i}">订单#${x.orderId} · 明细#${x.itemId} · ${esc(x.productName)} · 可退 ¥${Number(x.remainingAmount).toFixed(2)}${x.canApply===0?'（已有申请进行中）':''}</option>`
   ).join('');
+  sel.innerHTML=html;
   syncComboOf('refund-picker');
 }
 function pickRefundItem(){
-  const i=document.getElementById('refund-picker').value;
-  if(i==='')return;
-  const x=REFUNDABLE_ITEMS[+i]; if(!x)return;
+  const v=document.getElementById('refund-picker').value;
+  const box=document.getElementById('refund-create-resp');
+  if(v==='')return;
+  if(String(v).startsWith('all:')){
+    const oid=+String(v).slice(4);
+    const list=REFUNDABLE_ITEMS.filter(x=>x.orderId===oid);
+    const total=list.reduce((s,x)=>s+Number(x.saleAmount||0),0);
+    document.getElementById('refund-order').value=oid;
+    document.getElementById('refund-item').value='';
+    document.getElementById('refund-amount').value=total.toFixed(2);
+    box.innerHTML=`<div class="note" style="color:#1a7f37">已选择 <b>整单退款</b>：订单 #${oid} 共 ${list.length} 项，合计 <b>¥${total.toFixed(2)}</b>。`+
+      list.map(x=>`<br>· 明细#${x.itemId} ${esc(x.productName)} ¥${Number(x.saleAmount||0).toFixed(2)}`+
+        (x.canApply===0?` <span style="color:var(--muted)">（¥${Number(x.pendingAmount||0).toFixed(2)} 已申请，将跳过不重复提交）</span>`:'')).join('')+
+      `<br>点「发起退款申请」即一次性处理全部明细。</div>`;
+    return;
+  }
+  const x=REFUNDABLE_ITEMS[+v]; if(!x)return;
   document.getElementById('refund-order').value=x.orderId;
   document.getElementById('refund-item').value=x.itemId;
   document.getElementById('refund-amount').value=Number(x.remainingAmount).toFixed(2);
@@ -882,12 +917,40 @@ async function createRefund(){
   const oid=document.getElementById('refund-order').value, iid=document.getElementById('refund-item').value;
   const amount=+document.getElementById('refund-amount').value;
   const respBox=document.getElementById('refund-create-resp');
+  // 整单退款：联程/多明细订单一次处理全部明细，避免只退第一段
+  const pickerVal=String(document.getElementById('refund-picker').value||'');
+  if(pickerVal.startsWith('all:')){
+    const allOid=+pickerVal.slice(4);
+    respBox.innerHTML=`<div class="note">正在为订单 #${allOid} 的全部明细发起退款…</div>`;
+    const ar=await api(`/api/v1/orders/${allOid}/refund-all`,{method:'POST',body:{reason:document.getElementById('refund-reason').value}});
+    if(ar.ok){
+      const d=ar.data||{};
+      const covered=Number(d.requestedAmount||0)+Number(d.inProgressAmount||0);
+      respBox.innerHTML=`<div class="result-head"><h3>响应</h3><span class="badge ok">成功</span></div>`+
+        `<div class="resp" style="white-space:normal">整单退款已处理：订单 #${allOid} 共 ${d.orderItemCount} 项，应付合计 <b>¥${Number(d.orderTotalAmount||0).toFixed(2)}</b>。<br>`+
+        `本次新申请 <b>${d.createdCount}</b> 笔，合计 <b>¥${Number(d.requestedAmount||0).toFixed(2)}</b>；`+
+        (Number(d.inProgressAmount||0)>0?`另有 <b>¥${Number(d.inProgressAmount||0).toFixed(2)}</b> 为已在途申请，已跳过不重复提交；`:'')+
+        `累计已覆盖 <b>¥${covered.toFixed(2)}</b>。<br>`+
+        `<pre style="max-height:200px;overflow:auto">${esc(JSON.stringify(d,null,2))}</pre></div>`;
+      setCtx({refundId:(d.items&&d.items[0]&&d.items[0].refundRequestNo)||'整单'});
+      toast(`整单退款已发起：${d.createdCount} 项`);
+    }else{
+      respBox.innerHTML=`<div class="result-head"><h3>响应</h3><span class="badge err">失败</span></div><div class="resp">${esc(JSON.stringify(ar.data,null,2))}</div>`;
+    }
+    loadRefundList();loadRefundableItems();
+    return;
+  }
   if(!oid||!iid){
     respBox.innerHTML=`<div class="result-head"><h3>响应</h3><span class="badge err">失败</span></div><div class="resp">请先点"加载可退明细"并选择一条明细，不要手动留空。</div>`;
     return;
   }
   if(!(amount>0)){
     respBox.innerHTML=`<div class="result-head"><h3>响应</h3><span class="badge err">失败</span></div><div class="resp">退款金额必须大于 0。</div>`;
+    return;
+  }
+  const picked=REFUNDABLE_ITEMS[+pickerVal];
+  if(picked&&picked.canApply===0){
+    respBox.innerHTML=`<div class="result-head"><h3>响应</h3><span class="badge err">失败</span></div><div class="resp">明细 #${picked.itemId} 已有进行中的退款申请（¥${Number(picked.pendingAmount||0).toFixed(2)}），不可重复提交。请改选【整单退款】一次处理其余明细。</div>`;
     return;
   }
   const body={requestedAmount:amount,reason:document.getElementById('refund-reason').value};
@@ -917,7 +980,7 @@ const ENDPOINTS = [
   ['商品','GET','/api/v1/transfers','接送搜索'],['商品','GET','/api/v1/transfers/{serviceId}','接送详情'],['商品','GET','/api/v1/transfers/{serviceId}/pricing','接送定价'],
   ['会员','GET','/api/v1/me','用户资料'],['会员','GET','/api/v1/me/travelers','出行人列表'],['会员','POST','/api/v1/me/travelers','新增出行人'],['会员','PUT','/api/v1/me/travelers/{travelerId}','修改出行人'],['会员','DELETE','/api/v1/me/travelers/{travelerId}','删除出行人'],['会员','GET','/api/v1/me/member-account','会员账户'],['会员','GET','/api/v1/me/point-ledger','积分流水'],
   ['订单','POST','/api/v1/orders','创建订单'],['订单','GET','/api/v1/orders','订单列表'],['订单','GET','/api/v1/orders/{orderId}','订单详情'],['订单','POST','/api/v1/orders/{orderId}/cancel','取消订单'],['订单','POST','/api/v1/orders/{orderId}/pay','发起支付'],['订单','POST','/api/v1/orders/{orderId}/payments','创建支付单'],['订单','GET','/api/v1/orders/{orderId}/payments','订单支付单'],['订单','POST','/api/v1/payments/callback','支付回调'],['订单','GET','/api/v1/payments/{paymentId}','支付单详情'],['订单','POST','/api/v1/payments/{paymentId}/close','关闭支付单'],
-  ['退款','POST','/api/v1/orders/{orderId}/items/{itemId}/refund-requests','发起退款'],['退款','GET','/api/v1/refund-requests','退款列表'],['退款','GET','/api/v1/refund-requests/{refundRequestId}','退款详情'],['退款','GET','/api/v1/orders/{orderId}/refund-records','退款流水']
+  ['退款','POST','/api/v1/orders/{orderId}/items/{itemId}/refund-requests','单条明细退款'],['退款','POST','/api/v1/orders/{orderId}/refund-all','整单退款'],['退款','GET','/api/v1/refund-requests','退款列表'],['退款','GET','/api/v1/refund-requests/{refundRequestId}','退款详情'],['退款','GET','/api/v1/orders/{orderId}/refund-records','退款流水']
 ];
 let consoleFilter='全部';
 function ctxParam(name){
@@ -990,6 +1053,7 @@ function defaultBody(path){
   if(path==='/api/v1/orders')return JSON.stringify({orderTypeCode:'hotel_room',sourceChannelCode:'app',currencyCode:'CNY',items:[{productTypeCode:'hotel_room',productId:1,productName:'演示房型',checkInDate:daysFromNow(6),checkOutDate:daysFromNow(8),quantity:1}],usePoints:false},null,2);
   if(path.endsWith('/pay'))return JSON.stringify({paymentMethodCode:'alipay',clientType:'app'},null,2);
   if(path==='/api/v1/payments/callback')return JSON.stringify({paymentNo:CTX.paymentNo||'PAY...',orderId:CTX.orderId||0,paymentMethodCode:CTX.payMethod||'alipay',amount:CTX.amount||0,statusCode:'success',paidAt:'2026-11-19 10:45:00'},null,2);
+  if(path.includes('/refund-all'))return JSON.stringify({reason:'整单退款演示'},null,2);
   if(path.includes('refund-requests'))return JSON.stringify({requestedAmount:100,reason:'演示退款'},null,2);
   if(path.includes('travelers'))return JSON.stringify({travelerName:'张三',identityTypeCode:'id_card',identityNo:'110101199001011234',genderCode:'male',birthDate:'1990-01-01',phone:'13800000000',statusCode:'active'},null,2);
   if(path.includes('/cancel'))return JSON.stringify({cancelReason:'演示取消'},null,2);

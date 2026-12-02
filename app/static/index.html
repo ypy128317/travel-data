@@ -636,16 +636,16 @@
 
 <!-- ========== 售后退款 ========== -->
 <section class="panel" id="panel-refund">
-  <div class="hero"><h1>售后退款</h1><p>按订单明细发起退款、查询退款申请与退款流水记录，共 4 个接口。</p></div>
+  <div class="hero"><h1>售后退款</h1><p>支持单条明细退款与整单退款（联程一单两段一次退全款），并提供退款申请、退款流水查询，共 5 个接口。</p></div>
   <div class="card">
-    <div class="note" style="margin-bottom:14px">从下方选择一条<b>真实可退明细</b>（已支付、无进行中退款）即可自动填好 ID 与可退金额，再发起退款。</div>
+    <div class="note" style="margin-bottom:14px">选择一条<b>可退明细</b>可退单项；联程等多明细订单请选 <b>【整单退款】</b>，一次处理全部明细、按整单合计金额退款，避免漏退其中一段。<br>标注「已有申请进行中」的明细不会重复提交。</div>
     <div class="fields">
       <div class="field"><label>用户 ID</label><input id="refund-uid" value="1" type="number"></div>
       <div class="field"><label>可退明细（选择后自动填充）</label>
         <select id="refund-picker" onchange="pickRefundItem()"><option value="">— 点击加载可退明细 —</option></select>
       </div>
       <div class="field"><label>订单 ID</label><input id="refund-order" placeholder="选择明细后自动填入" type="number" readonly></div>
-      <div class="field"><label>订单明细 ID</label><input id="refund-item" placeholder="选择明细后自动填入" type="number" readonly></div>
+      <div class="field"><label>订单明细 ID（整单退款时留空）</label><input id="refund-item" placeholder="选择明细后自动填入" type="number" readonly></div>
       <div class="field"><label>退款金额（≤ 可退金额）</label><input id="refund-amount" value="100" type="number"></div>
       <div class="field"><label>退款原因</label><input id="refund-reason" value="行程变更"></div>
     </div>
@@ -755,6 +755,6 @@
     </div>
   </div>
 </div>
-<script src="/app.js?v=20261202conn3"></script>
+<script src="/app.js?v=20261202refundall"></script>
 </body>
 </html>

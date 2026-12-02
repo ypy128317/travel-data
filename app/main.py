@@ -150,24 +150,26 @@ def refundable_items(userId: int = 1) -> dict[str, list[dict]]:
         SELECT oi.id AS itemId, oi.order_id AS orderId, oi.product_name AS productName,
                oi.sale_amount AS saleAmount, oi.status_code AS itemStatusCode,
                COALESCE(r.total, 0) AS refundedAmount,
-               (oi.sale_amount - COALESCE(r.total, 0)) AS remainingAmount
+               (oi.sale_amount - COALESCE(r.total, 0)) AS remainingAmount,
+               COALESCE(p.pending, 0) AS pendingAmount,
+               CASE WHEN p.pending IS NULL THEN 1 ELSE 0 END AS canApply
         FROM order_items oi
         JOIN orders o ON o.id = oi.order_id
         LEFT JOIN (
             SELECT order_item_id, SUM(amount) AS total
             FROM refund_records WHERE status_code = 'success' GROUP BY order_item_id
         ) r ON r.order_item_id = oi.id
+        LEFT JOIN (
+            SELECT order_item_id, SUM(requested_amount) AS pending
+            FROM refund_requests WHERE status_code IN ('pending', 'approved')
+            GROUP BY order_item_id
+        ) p ON p.order_item_id = oi.id
         WHERE o.user_id = %s AND o.status_code = 'paid'
           AND oi.status_code IN ('paid', 'ticketed', 'completed')
-          AND NOT EXISTS (
-              SELECT 1 FROM refund_requests rr
-              WHERE rr.order_item_id = oi.id AND rr.user_id = %s
-                AND rr.status_code IN ('pending', 'approved')
-          )
           AND (oi.sale_amount - COALESCE(r.total, 0)) > 0
         ORDER BY o.id, oi.id LIMIT 50
         """,
-        (userId, userId),
+        (userId,),
     )
     result: list[dict] = []
     for row in rows:
@@ -179,6 +181,8 @@ def refundable_items(userId: int = 1) -> dict[str, list[dict]]:
                 "saleAmount": float(row["saleAmount"]),
                 "itemStatusCode": row["itemStatusCode"],
                 "remainingAmount": float(row["remainingAmount"]),
+                "pendingAmount": float(row["pendingAmount"]),
+                "canApply": int(row["canApply"]),
             }
         )
     return {"items": result}
