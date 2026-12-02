@@ -202,5 +202,34 @@ def test_trade_refund_business_error(monkeypatch):
         )
     except HTTPException as exc:
         assert "交易不存在" in str(exc.detail)
+        assert "验签" not in str(exc.detail)  # 业务错误不应误报成验签失败
+    else:
+        raise AssertionError("业务错误应抛出异常")
+
+
+def test_trade_refund_business_error_skips_bad_signature(monkeypatch):
+    """沙箱业务错误响应的 sign 不稳定；即便签名无效也应返回业务错误而非验签失败。"""
+    priv, pub = _key_pair()
+    raw = _fake_refund_response(priv, code="40004", sub_code="ACQ.TRADE_NOT_EXIST")
+    raw = raw.replace('"sign":"', '"sign":"INVALID', 1)  # 破坏签名
+
+    monkeypatch.setattr(
+        "app.alipay_service.httpx.post",
+        lambda *a, **k: _FakeResponse(raw),
+    )
+    from fastapi import HTTPException
+
+    try:
+        trade_refund(
+            payment_no="PAYTEST001",
+            refund_no="RF123",
+            amount="2296.00",
+            app_id="2021000000000001",
+            private_key=priv,
+            public_key=pub,
+        )
+    except HTTPException as exc:
+        assert "交易不存在" in str(exc.detail)
+        assert "验签" not in str(exc.detail)
     else:
         raise AssertionError("业务错误应抛出异常")

@@ -223,7 +223,8 @@ def trade_refund(
 
     - out_trade_no 用支付单号 payment_no（与发起支付时的 out_trade_no 一致）
     - out_request_no 用本地退款单号 refund_no，保证重复审批时支付宝侧幂等
-    - 响应必须用原始 JSON 片段验签，验签失败直接拒绝，避免伪造成功回执
+    - 业务错误响应（code != 10000）不验签，直接返回支付宝错误信息
+    - 成功响应用原始 JSON 片段严格验签，避免伪造成功回执
     """
     appid = app_id if app_id is not None else ALIPAY_APPID
     if not appid:
@@ -260,18 +261,17 @@ def trade_refund(
         response_sign = json.loads(raw).get("sign", "")
     except json.JSONDecodeError:
         response_sign = ""
-    if not response_sign or not verify_raw(
-        raw_object, response_sign, public_key=public_key
-    ):
-        raise bad_request(
-            "支付宝退款响应验签失败：ALIPAY_PUBLIC_KEY 配置有误，"
-            "请到支付宝沙箱后台「应用详情 → 支付宝公钥」复制真正的支付宝公钥（不是应用公钥）"
-        )
-
+    # 业务错误响应（如 ACQ.TRADE_NOT_EXIST）支付宝沙箱的 sign 不稳定，且不涉及资金，
+    # 直接按业务错误返回即可。只有成功响应才需要严格验签，防止伪造退款成功回执。
     if result.get("code") != "10000":
         sub_code = result.get("sub_code") or ""
         sub_msg = result.get("sub_msg") or result.get("msg") or "退款失败"
         raise bad_request(f"支付宝退款失败：{sub_code} {sub_msg}".strip())
+
+    if not response_sign or not verify_raw(
+        raw_object, response_sign, public_key=public_key
+    ):
+        raise bad_request("支付宝退款响应验签失败，已拒绝该退款回执")
 
     return {
         "tradeNo": result.get("trade_no") or "",
