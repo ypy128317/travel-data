@@ -76,10 +76,19 @@ jobs:
         run: |
           set -e
           cd /opt/travel-data
-          docker compose -f docker-compose.cloud.yml exec -T mysql \
+          set +e
+          MIGRATION_OUTPUT=$(docker exec -i travel-mysql \
             sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 travel' \
-            < sql/migrations/auth_rbac_upgrade.sql
-          COUNT=$(docker compose -f docker-compose.cloud.yml exec -T mysql \
+            < sql/migrations/auth_rbac_upgrade.sql 2>&1)
+          MIGRATION_STATUS=$?
+          set -e
+          echo "$MIGRATION_OUTPUT"
+          if [ "$MIGRATION_STATUS" -ne 0 ]; then
+            MESSAGE=$(printf '%s' "$MIGRATION_OUTPUT" | tr '\n' ' ' | cut -c1-800)
+            echo "::error title=Database migration failed::$MESSAGE"
+            exit "$MIGRATION_STATUS"
+          fi
+          COUNT=$(docker exec -i travel-mysql \
             sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
               SELECT COUNT(*) FROM information_schema.tables
               WHERE table_schema='travel'
@@ -91,9 +100,26 @@ jobs:
         run: |
           set -e
           cd /opt/travel-data
-          docker compose -f docker-compose.cloud.yml config -q
+          if docker compose version >/dev/null 2>&1; then
+            DC="docker compose"
+          elif command -v docker-compose >/dev/null 2>&1; then
+            DC="docker-compose"
+          else
+            echo "::error title=Docker Compose missing::Neither 'docker compose' nor 'docker-compose' is available to the runner"
+            exit 1
+          fi
+          $DC -f docker-compose.cloud.yml config -q
           # 代码未变化时 Docker 命中缓存，不会重启容器；有变化才重建
-          docker compose -f docker-compose.cloud.yml up -d --build backend
+          set +e
+          BUILD_OUTPUT=$($DC -f docker-compose.cloud.yml up -d --build backend 2>&1)
+          BUILD_STATUS=$?
+          set -e
+          echo "$BUILD_OUTPUT"
+          if [ "$BUILD_STATUS" -ne 0 ]; then
+            MESSAGE=$(printf '%s' "$BUILD_OUTPUT" | tr '\n' ' ' | cut -c1-800)
+            echo "::error title=Backend deployment failed::$MESSAGE"
+            exit "$BUILD_STATUS"
+          fi
 
       - name: 5. 线上健康检查
         run: |
