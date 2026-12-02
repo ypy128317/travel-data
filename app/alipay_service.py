@@ -263,7 +263,10 @@ def trade_refund(
     if not response_sign or not verify_raw(
         raw_object, response_sign, public_key=public_key
     ):
-        raise bad_request("支付宝退款响应验签失败")
+        raise bad_request(
+            "支付宝退款响应验签失败：ALIPAY_PUBLIC_KEY 配置有误，"
+            "请到支付宝沙箱后台「应用详情 → 支付宝公钥」复制真正的支付宝公钥（不是应用公钥）"
+        )
 
     if result.get("code") != "10000":
         sub_code = result.get("sub_code") or ""
