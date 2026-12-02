@@ -1961,6 +1961,20 @@ function calcBookingTotal(){
   if(el)el.textContent='¥'+(Number(BOOKING_GUIDE.pricePerDay)*days).toFixed(0);
 }
 function closeBookingModal(){document.getElementById('booking-mask').classList.remove('show');}
+// 预约提交成功后，滚动定位到新预约的"去支付"按钮并呼吸高亮，省得用户自己找
+function focusBookingPay(bookingId){
+  const el=document.getElementById('booking-pay-'+bookingId);
+  const row=document.getElementById('booking-row-'+bookingId);
+  if(!el){toast('新预约已创建，支付入口在下方"我的预约"里，请往下看');return}
+  el.scrollIntoView({behavior:'smooth',block:'center'});
+  if(row){row.style.transition='box-shadow .4s,background .4s';row.style.background='rgba(245,158,11,.08)';}
+  let n=0;
+  const timer=setInterval(()=>{
+    n++;
+    el.style.boxShadow=n%2?'0 0 0 5px rgba(245,158,11,.5)':'0 0 0 0 rgba(245,158,11,0)';
+    if(n>=6){clearInterval(timer);el.style.boxShadow='';if(row)row.style.background='';}
+  },480);
+}
 async function submitBooking(){
   if(!requireLogin('预约导游'))return;
   if(!BOOKING_GUIDE){toast('导游信息丢失，请重新选择');return}
@@ -1983,7 +1997,8 @@ async function submitBooking(){
   setCtx({bookingId:r.data.bookingId,guideId:BOOKING_GUIDE.guideId,guideName:BOOKING_GUIDE.guideName});
   closeBookingModal();
   toast('预约单已创建，待支付 ¥'+Number(r.data.payableAmount||r.data.totalAmount).toFixed(0)+'；付款后才会进入导游派单');
-  loadMyBookings();
+  await loadMyBookings();
+  focusBookingPay(r.data.bookingId);
 }
 async function loadMyBookings(){
   const box=document.getElementById('booking-list');if(!box)return;
@@ -2006,7 +2021,7 @@ async function loadMyBookings(){
     }).join('')}${cancelled?'<span class="bk-step cancelled">已取消</span>':''}</div>`;
     let actions='';
     if(b.statusCode==='pending_payment'){
-      actions=`<button class="btn sm" style="margin-top:6px" onclick="payGuideBooking(${b.bookingId},${b.orderId},${Number(b.payableAmount||b.totalAmount)})">去支付 ¥${Number(b.payableAmount||b.totalAmount).toFixed(0)}</button>
+      actions=`<button class="btn sm" id="booking-pay-${b.bookingId}" style="margin-top:6px" onclick="payGuideBooking(${b.bookingId},${b.orderId},${Number(b.payableAmount||b.totalAmount)})">去支付 ¥${Number(b.payableAmount||b.totalAmount).toFixed(0)}</button>
                <button class="btn sm ghost" style="margin-top:6px" onclick="cancelBooking(${b.bookingId})">取消预约</button>`;
     }else if(b.statusCode==='pending'){
       actions=`<button class="btn sm ghost" style="margin-top:6px" onclick="cancelBooking(${b.bookingId})">取消并申请退款</button>`;
@@ -2017,7 +2032,7 @@ async function loadMyBookings(){
       actions=`<button class="btn sm ${b.statusCode==='completed'?'ghost':''}" style="margin-top:6px" onclick="openGuideChat(${b.bookingId})">联系导游${unreadCount?' ('+unreadCount+')':''}</button>`+(actions?'<div style="height:6px"></div>'+actions:'');
     }
     if(b.statusCode==='completed')actions+=`<div style="font-size:11px;color:#15803d;margin-top:6px">✓ 已完成</div>`;
-    return `<div class="item booking-row">
+    return `<div class="item booking-row" id="booking-row-${b.bookingId}">
       <div class="main"><h4>${esc(b.guideName)} <span class="status-pill ${esc(b.statusCode)}">${esc(b.statusLabel)}</span></h4>
         <div class="sub">${esc(b.bookingNo)} · ${esc(b.cityName)} · ${esc(b.serviceDate)} 起 ${b.days} 天 · ${b.peopleCount} 人</div>
         ${flow}
