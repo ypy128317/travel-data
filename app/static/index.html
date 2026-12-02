@@ -107,6 +107,7 @@
   .ctx-hint{font-size:10.5px;color:rgba(255,255,255,.42);margin-left:4px}
   .ctx-clear{margin-left:8px;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);color:#fca5a5;border-radius:999px;padding:3px 11px;font-size:10.5px;cursor:pointer;transition:.18s}
   .ctx-clear:hover{background:rgba(239,68,68,.3);color:#fff}
+  .rv-tag.on{background:#fef3c7;border-color:#f59e0b;color:#b45309;font-weight:600}
   .app-toast{position:fixed;left:50%;bottom:30px;transform:translate(-50%,18px);background:#111827;color:#fff;padding:11px 20px;border-radius:11px;font-size:13px;box-shadow:0 16px 40px -12px rgba(0,0,0,.6);z-index:200;opacity:0;pointer-events:none;transition:.25s;max-width:80vw;text-align:center}
   .app-toast.show{opacity:1;transform:translate(-50%,0)}
   main{padding:24px 0 64px}
@@ -725,6 +726,17 @@
     </div>
   </div>
 </div>
+<!-- 服务评价弹窗 -->
+<div class="modal-mask" id="review-mask" onclick="if(event.target===this)closeReviewModal()">
+  <div class="modal">
+    <div class="modal-hd"><span style="font-size:22px">⭐</span><h3>评价导游服务</h3><button class="gx" onclick="closeReviewModal()">×</button></div>
+    <div class="modal-body" id="review-modal-body"></div>
+    <div class="modal-foot">
+      <button class="btn ghost" onclick="closeReviewModal()">取消</button>
+      <button class="btn" id="btn-review-submit">提交评价</button>
+    </div>
+  </div>
+</div>
 <!-- 导游订单聊天 -->
 <div class="modal-mask" id="guide-chat-mask" onclick="if(event.target===this)closeGuideChat()">
   <div class="modal chat-modal">
@@ -759,6 +771,6 @@
   </div>
 </div>
 <script src="/notify.js?v=20261202notify"></script>
-<script src="/app.js?v=20261202ctxclear"></script>
+<script src="/app.js?v=20261202review"></script>
 </body>
 </html>

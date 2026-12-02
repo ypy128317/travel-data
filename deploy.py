@@ -67,6 +67,7 @@ BUILD_FILES = [
     ("sql/migrations/auth_rbac_upgrade.sql", "sql/migrations/auth_rbac_upgrade.sql"),
     ("sql/migrations/alipay_refund_upgrade.sql", "sql/migrations/alipay_refund_upgrade.sql"),
     ("sql/migrations/notification_upgrade.sql", "sql/migrations/notification_upgrade.sql"),
+    ("sql/migrations/guide_review_upgrade.sql", "sql/migrations/guide_review_upgrade.sql"),
 ]
 
 SSH_OPTS = [
@@ -135,7 +136,7 @@ def rebuild_backend() -> bool:
 
 def migrate_auth_database() -> bool:
     step("3/5 执行数据库升级（登录权限 + 支付宝退款 + 通知中心）")
-    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql", "notification_upgrade.sql"):
+    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql", "notification_upgrade.sql", "guide_review_upgrade.sql"):
         r = ssh(
             "cd /opt/travel-data && "
             "docker compose -f docker-compose.cloud.yml exec -T mysql "

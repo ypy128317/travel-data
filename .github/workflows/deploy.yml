@@ -81,7 +81,7 @@ jobs:
         run: |
           set -e
           cd /opt/travel-data
-          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql notification_upgrade.sql; do
+          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql notification_upgrade.sql guide_review_upgrade.sql; do
             echo "=== 执行迁移: $MIGRATION ==="
             set +e
             MIGRATION_OUTPUT=$(docker exec -i travel-mysql \

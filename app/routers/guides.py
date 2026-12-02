@@ -468,3 +468,158 @@ def complete_booking(
 ):
     """游客不能代替导游提交服务完成。"""
     raise forbidden("服务完成必须由导游工作台操作，游客后续通过评价与售后处理异常")
+
+
+# ==================== 服务评价：完成服务 → 游客评价 → 更新导游评分 ====================
+
+class ReviewCreateRequest(BaseModel):
+    rating: int = Field(ge=1, le=5, description="星级 1-5")
+    comment: str = Field(default="", max_length=1000, description="评价内容")
+    tags: list[str] | None = Field(default=None, description="评价标签，如 讲解专业/准时")
+
+
+@router.post("/guide-bookings/{bookingId}/review")
+def create_guide_review(
+    body: ReviewCreateRequest,
+    booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """游客对已完成的服务评价，一单一评；评价后重新计算导游评分。"""
+    now = local_now()
+    comment = (body.comment or "").strip()
+    tags_json = json.dumps(body.tags or [], ensure_ascii=False) if body.tags else None
+
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "SELECT * FROM guide_bookings WHERE id = %s FOR UPDATE",
+            (booking_id,),
+        )
+        booking = cursor.fetchone()
+        if booking is None:
+            raise not_found("预约单不存在")
+        if int(booking["user_id"]) != int(current_user_id):
+            raise forbidden("只能评价自己的预约")
+        if booking["status_code"] != "completed":
+            raise conflict("服务完成后才能评价")
+        guide_id = booking.get("guide_id")
+        if not guide_id:
+            raise conflict("该预约未分配导游，无法评价")
+
+        cursor.execute(
+            "SELECT id FROM guide_reviews WHERE booking_id = %s",
+            (booking_id,),
+        )
+        if cursor.fetchone() is not None:
+            raise conflict("该预约已评价，不能重复评价")
+
+        cursor.execute(
+            """INSERT INTO guide_reviews
+                   (booking_id, guide_id, user_id, order_id, rating, comment, tags,
+                    status_code, created_at, updated_at)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s)""",
+            (
+                booking_id,
+                guide_id,
+                current_user_id,
+                booking.get("order_id"),
+                body.rating,
+                comment,
+                tags_json,
+                now,
+                now,
+            ),
+        )
+        review_id = int(cursor.lastrowid)
+
+        # 重新计算导游评分：只统计 active 评价，按评价数加权平均
+        cursor.execute(
+            """SELECT COUNT(*) AS cnt, AVG(rating) AS avg_rating
+               FROM guide_reviews WHERE guide_id = %s AND status_code = 'active'""",
+            (guide_id,),
+        )
+        stat = cursor.fetchone()
+        review_count = int(stat["cnt"] or 0)
+        new_rating = round(float(stat["avg_rating"] or 0), 2)
+        cursor.execute(
+            "UPDATE guides SET rating = %s, review_count = %s WHERE id = %s",
+            (new_rating, review_count, guide_id),
+        )
+
+    # 通知导游收到评价
+    try:
+        from ..notification_service import notify
+        with db_cursor() as (_, cursor):
+            notify(
+                cursor,
+                recipient_type="guide",
+                recipient_id=int(guide_id),
+                type_code="guide_review",
+                title="⭐ 收到一条服务评价",
+                body=f"游客对预约 #{booking_id} 评价 {body.rating} 星" + (f"：{comment[:60]}" if comment else ""),
+                target_url="guide:work",
+                ref_id=booking_id,
+                now=now,
+            )
+    except Exception:
+        pass  # 通知失败不影响评价本身
+
+    return {
+        "reviewId": review_id,
+        "bookingId": booking_id,
+        "guideId": int(guide_id),
+        "rating": body.rating,
+        "comment": comment,
+        "guideRating": new_rating,
+        "guideReviewCount": review_count,
+    }
+
+
+@router.get("/guides/{guideId}/reviews")
+def list_guide_reviews(
+    guide_id: Annotated[int, Path(alias="guideId", description="导游 ID")],
+    limit: int = Query(default=20, ge=1, le=100),
+):
+    """导游评价列表，用于展示评分明细。"""
+    rows = fetch_all(
+        """SELECT r.rating, r.comment, r.tags, r.created_at, u.nickname
+           FROM guide_reviews r
+           LEFT JOIN users u ON u.id = r.user_id
+           WHERE r.guide_id = %s AND r.status_code = 'active'
+           ORDER BY r.created_at DESC LIMIT %s""",
+        (guide_id, limit),
+    )
+    return {
+        "items": [
+            {
+                "rating": int(r["rating"]),
+                "comment": r["comment"],
+                "tags": _loads(r["tags"], []),
+                "createdAt": format_datetime(r["created_at"]),
+                "nickname": r["nickname"] or "游客",
+            }
+            for r in rows
+        ]
+    }
+
+
+@router.get("/guide-bookings/{bookingId}/review")
+def get_my_review(
+    booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """游客查询自己某笔预约的评价，用于前端回填"已评价"状态。"""
+    row = fetch_one(
+        """SELECT r.rating, r.comment, r.tags, r.created_at
+           FROM guide_reviews r
+           WHERE r.booking_id = %s AND r.user_id = %s AND r.status_code = 'active'""",
+        (booking_id, current_user_id),
+    )
+    if row is None:
+        return {"reviewed": False}
+    return {
+        "reviewed": True,
+        "rating": int(row["rating"]),
+        "comment": row["comment"],
+        "tags": _loads(row["tags"], []),
+        "createdAt": format_datetime(row["created_at"]),
+    }

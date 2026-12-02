@@ -2044,7 +2044,9 @@ async function loadMyBookings(){
     if(canChat){
       actions=`<button class="btn sm ${b.statusCode==='completed'?'ghost':''}" style="margin-top:6px" onclick="openGuideChat(${b.bookingId})">联系导游${unreadCount?' ('+unreadCount+')':''}</button>`+(actions?'<div style="height:6px"></div>'+actions:'');
     }
-    if(b.statusCode==='completed')actions+=`<div style="font-size:11px;color:#15803d;margin-top:6px">✓ 已完成</div>`;
+    if(b.statusCode==='completed'){
+      actions+=`<button class="btn sm" style="margin-top:6px" onclick="openReviewModal(${b.bookingId},${b.guideId},'${esc(b.guideName||'')}')">⭐ 评价导游</button>`;
+    }
     return `<div class="item booking-row" id="booking-row-${b.bookingId}">
       <div class="main"><h4>${esc(b.guideName)} <span class="status-pill ${esc(b.statusCode)}">${esc(b.statusLabel)}</span></h4>
         <div class="sub">${esc(b.bookingNo)} · ${esc(b.cityName)} · ${esc(b.serviceDate)} 起 ${b.days} 天 · ${b.peopleCount} 人</div>
@@ -2142,6 +2144,72 @@ async function cancelBooking(id){
   if(r.ok){toast('预约已取消');loadMyBookings();if(CTX.bookingId===id)setCtx({bookingId:null,guideName:null});}
   else toast('取消失败：'+(r.data.detail||'未知错误'));
 }
+
+/* ==================== 服务评价：完成服务 → 游客评价 → 更新导游评分 ==================== */
+let REVIEW_TARGET=null;
+const REVIEW_TAGS=['讲解专业','准时守约','路线安排合理','态度亲切','摄影好看','知识渊博'];
+async function openReviewModal(bookingId,guideId,guideName){
+  // 先查是否已评价，已评价则只读展示
+  const r=await api(`/api/v1/guide-bookings/${bookingId}/review`,{headers:{'X-User-Id':currentUid()}});
+  const existing=(r.ok&&r.data&&r.data.reviewed)?r.data:null;
+  REVIEW_TARGET={bookingId,guideId,guideName,reviewed:!!existing};
+  const body=document.getElementById('review-modal-body');
+  if(existing){
+    body.innerHTML=`<div class="note" style="margin-bottom:12px">你已评价过 ${esc(guideName||'该导游')}，感谢你的反馈！</div>
+      <div style="font-size:26px;color:#f59e0b;letter-spacing:3px;margin:8px 0">${'★'.repeat(existing.rating)}${'☆'.repeat(5-existing.rating)}</div>
+      <div style="color:var(--muted);font-size:13px;line-height:1.7">${esc(existing.comment||'（未填写评语）')}</div>`;
+    document.getElementById('btn-review-submit').style.display='none';
+  }else{
+    body.innerHTML=`<div class="note" style="margin-bottom:14px">为 <b>${esc(guideName||'该导游')}</b> 的服务打分，你的评价会更新导游评分。</div>
+      <div class="field"><label>服务评分</label>
+        <div id="review-stars" style="font-size:30px;letter-spacing:5px;cursor:pointer;color:#d1d5db;line-height:1.3">
+          ${[1,2,3,4,5].map(n=>`<span data-star="${n}" onclick="pickStar(${n})" style="transition:.15s">☆</span>`).join('')}
+        </div>
+        <input type="hidden" id="rv-rating" value="5">
+      </div>
+      <div class="field" style="margin-top:14px"><label>评价标签（可多选）</label>
+        <div style="display:flex;flex-wrap:wrap;gap:7px;margin-top:5px">
+          ${REVIEW_TAGS.map(t=>`<span class="rv-tag" onclick="this.classList.toggle('on')" style="padding:5px 11px;border:1px solid var(--line);border-radius:999px;font-size:12px;cursor:pointer;user-select:none">${esc(t)}</span>`).join('')}
+        </div>
+      </div>
+      <div class="field" style="margin-top:14px"><label>评语</label>
+        <textarea id="rv-comment" rows="3" placeholder="说说这次服务的体验…" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:9px;resize:vertical;font-family:inherit;font-size:13px"></textarea>
+      </div>`;
+    document.getElementById('btn-review-submit').style.display='';
+    pickStar(5);
+  }
+  document.getElementById('review-mask').classList.add('show');
+}
+function pickStar(n){
+  const box=document.getElementById('review-stars');if(!box)return;
+  box.querySelectorAll('span[data-star]').forEach(s=>{
+    const i=+s.dataset.star;
+    s.textContent=i<=n?'★':'☆';
+    s.style.color=i<=n?'#f59e0b':'#d1d5db';
+  });
+  const input=document.getElementById('rv-rating');if(input)input.value=n;
+}
+function closeReviewModal(){document.getElementById('review-mask').classList.remove('show');}
+async function submitReview(){
+  if(!REVIEW_TARGET||REVIEW_TARGET.reviewed)return;
+  const btn=document.getElementById('btn-review-submit');
+  const rating=+(document.getElementById('rv-rating')?.value||5);
+  const comment=(document.getElementById('rv-comment')?.value||'').trim();
+  const tags=[...document.querySelectorAll('#review-modal-body .rv-tag.on')].map(x=>x.textContent);
+  btn.disabled=true;btn.textContent='提交中…';
+  const r=await api(`/api/v1/guide-bookings/${REVIEW_TARGET.bookingId}/review`,{
+    method:'POST',
+    body:{rating,comment,tags},
+    headers:{'X-User-Id':currentUid()}
+  });
+  btn.disabled=false;btn.textContent='提交评价';
+  if(!r.ok){toast('评价失败：'+(r.data.detail||r.data.message||'未知错误'));return}
+  closeReviewModal();
+  toast(`评价成功！${esc(REVIEW_TARGET.guideName||'导游')} 当前评分 ${Number(r.data.guideRating).toFixed(2)} ★`);
+  loadMyBookings();  // 刷新列表显示"已评价"
+  if(typeof loadGuides==='function')loadGuides();  // 刷新导游卡片上的评分
+}
+document.getElementById('btn-review-submit')?.addEventListener('click',submitReview);
 /* 导游面板事件绑定 */
 document.getElementById('btn-g-search')?.addEventListener('click',loadGuides);
 document.getElementById('btn-gm-match')?.addEventListener('click',guideMatch);
