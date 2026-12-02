@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
 from ..database import db_cursor
-from ..dependencies import get_login_user_id
+from ..dependencies import get_guide_id, get_login_user_id
 from ..guide_chat_service import (
     conversation_for_customer,
     conversation_for_guide,
@@ -16,8 +16,6 @@ from ..guide_chat_service import (
     send_message,
     unread_summary,
 )
-from .guide_portal import current_guide
-
 router = APIRouter(prefix="/api/v1", tags=["guide-chat"])
 
 
@@ -123,7 +121,7 @@ def get_customer_unread(
 @router.get("/guide-portal/chat/bookings/{bookingId}")
 def get_guide_chat(
     booking_id: Annotated[int, Path(alias="bookingId")],
-    guide_id: Annotated[int, Depends(current_guide)],
+    guide_id: Annotated[int, Depends(get_guide_id)],
     after_id: Annotated[int, Query(alias="afterId", ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
 ) -> dict[str, Any]:
@@ -139,7 +137,7 @@ def get_guide_chat(
 def post_guide_message(
     body: ChatMessageBody,
     booking_id: Annotated[int, Path(alias="bookingId")],
-    guide_id: Annotated[int, Depends(current_guide)],
+    guide_id: Annotated[int, Depends(get_guide_id)],
 ) -> dict[str, Any]:
     with db_cursor() as (_, cursor):
         booking, conversation = conversation_for_guide(
@@ -159,7 +157,7 @@ def post_guide_message(
 
 @router.get("/guide-portal/chat/unread")
 def get_guide_unread(
-    guide_id: Annotated[int, Depends(current_guide)],
+    guide_id: Annotated[int, Depends(get_guide_id)],
 ) -> dict[str, Any]:
     with db_cursor() as (_, cursor):
         return unread_summary(

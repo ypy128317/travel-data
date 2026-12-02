@@ -1,9 +1,11 @@
+from dataclasses import dataclass
 from typing import Annotated
 
-from fastapi import Header
+from fastapi import Depends, Header
 
 from .database import fetch_one
-from .errors import not_found, unauthorized
+from .errors import forbidden, unauthorized
+from .security import bearer_token, resolve_auth_session
 from .utils import local_now
 
 
@@ -24,13 +26,18 @@ AuthorizationHeader = Annotated[
 ]
 
 
+@dataclass(frozen=True)
+class AdminPrincipal:
+    account_id: int
+    username: str
+    display_name: str
+    role_code: str
+
+
 def _user_id_from_token(authorization: str | None) -> int | None:
-    if not authorization:
+    token = bearer_token(authorization)
+    if not token:
         return None
-    parts = authorization.split(None, 1)
-    if len(parts) != 2 or parts[0].lower() != "bearer":
-        return None
-    token = parts[1].strip()
     row = fetch_one(
         """SELECT s.user_id FROM user_sessions s JOIN users u ON u.id=s.user_id
            WHERE s.token=%s AND s.expires_at > %s AND u.status_code <> 'inactive'""",
@@ -57,26 +64,63 @@ def get_current_user_id(
     x_user_id: UserIdHeader = None,
     authorization: AuthorizationHeader = None,
 ) -> int:
-    # 登录令牌优先：登录后全站接口自动用真实账号身份
-    token_uid = _user_id_from_token(authorization)
-    if token_uid is not None:
-        return token_uid
-    # 游客演示模式：兼容原有 X-User-Id
-    if x_user_id is None or not x_user_id.strip():
-        raise unauthorized("缺少登录令牌或请求头 X-User-Id")
-    if not x_user_id.isdigit():
-        raise unauthorized("X-User-Id 必须为合法数字")
-    user_id = int(x_user_id)
-    user = fetch_one(
+    """读取类登录接口也只接受服务端会话，不再信任可伪造的 X-User-Id。"""
+    del x_user_id
+    return get_login_user_id(authorization)
+
+
+def require_admin(
+    authorization: AuthorizationHeader = None,
+) -> AdminPrincipal:
+    token = bearer_token(authorization)
+    if not token:
+        raise unauthorized("请先登录管理员账号")
+    session = resolve_auth_session(token, subject_type="admin")
+    if session is None:
+        raise unauthorized("管理员登录已失效，请重新登录")
+    account = fetch_one(
         """
-        SELECT id, status_code
-        FROM users
-        WHERE id = %s
+        SELECT id, username, display_name, role_code, status_code
+        FROM admin_accounts
+        WHERE id = %s AND status_code = 'active'
         """,
-        (user_id,),
+        (session["subject_id"],),
     )
-    if user is None:
-        raise not_found("当前用户不存在")
-    if user["status_code"] == "inactive":
-        raise unauthorized("当前用户状态不可用")
-    return user_id
+    if account is None:
+        raise unauthorized("管理员账号不存在或已停用")
+    return AdminPrincipal(
+        account_id=int(account["id"]),
+        username=str(account["username"]),
+        display_name=str(account["display_name"]),
+        role_code=str(account["role_code"]),
+    )
+
+
+def require_admin_operator(
+    principal: Annotated[AdminPrincipal, Depends(require_admin)],
+) -> AdminPrincipal:
+    if principal.role_code not in {"super_admin", "operator"}:
+        raise forbidden("当前管理员账号没有写操作权限")
+    return principal
+
+
+def get_guide_id(
+    authorization: AuthorizationHeader = None,
+) -> int:
+    token = bearer_token(authorization)
+    if not token:
+        raise unauthorized("导游未登录")
+    session = resolve_auth_session(token, subject_type="guide")
+    if session is None:
+        raise unauthorized("导游登录已失效，请重新登录")
+    guide = fetch_one(
+        """
+        SELECT id
+        FROM guides
+        WHERE id = %s AND status_code <> 'inactive'
+        """,
+        (session["subject_id"],),
+    )
+    if guide is None:
+        raise unauthorized("导游账号不存在或已停用")
+    return int(guide["id"])

@@ -72,7 +72,22 @@ jobs:
           echo "=== 静态目录 ==="
           ls -l /opt/travel-data/static/
 
-      - name: 3. 校验配置并重建后端
+      - name: 3. 执行登录权限数据库升级
+        run: |
+          set -e
+          cd /opt/travel-data
+          docker compose -f docker-compose.cloud.yml exec -T mysql \
+            sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 travel' \
+            < sql/migrations/auth_rbac_upgrade.sql
+          COUNT=$(docker compose -f docker-compose.cloud.yml exec -T mysql \
+            sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
+              SELECT COUNT(*) FROM information_schema.tables
+              WHERE table_schema='travel'
+                AND table_name IN ('admin_accounts','auth_sessions','auth_login_audit');"')
+          echo "登录权限表数量: $COUNT"
+          test "$COUNT" = "3"
+
+      - name: 4. 校验配置并重建后端
         run: |
           set -e
           cd /opt/travel-data
@@ -80,7 +95,7 @@ jobs:
           # 代码未变化时 Docker 命中缓存，不会重启容器；有变化才重建
           docker compose -f docker-compose.cloud.yml up -d --build backend
 
-      - name: 4. 线上健康检查
+      - name: 5. 线上健康检查
         run: |
           set -e
           sleep 8

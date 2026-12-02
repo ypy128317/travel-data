@@ -49,6 +49,7 @@ BACKEND_FILES = [
     ("app/guide_dispatch_service.py", "app/guide_dispatch_service.py"),
     ("app/guide_chat_service.py", "app/guide_chat_service.py"),
     ("app/dependencies.py", "app/dependencies.py"),
+    ("app/security.py", "app/security.py"),
     ("app/main.py", "app/main.py"),
     ("app/knowledge.py", "app/knowledge.py"),
     ("app/config.py", "app/config.py"),
@@ -60,9 +61,17 @@ BUILD_FILES = [
     ("requirements.txt", "requirements.txt"),
     ("pyproject.toml", "pyproject.toml"),
     ("docker-compose.cloud.yml", "docker-compose.cloud.yml"),
+    ("sql/migrations/auth_rbac_upgrade.sql", "sql/migrations/auth_rbac_upgrade.sql"),
 ]
 
-SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
+SSH_OPTS = [
+    "-o", "BatchMode=yes",
+    "-o", "ConnectTimeout=10",
+    "-o", "ServerAliveInterval=10",
+    "-o", "ServerAliveCountMax=3",
+    "-o", "ConnectionAttempts=2",
+    "-o", "StrictHostKeyChecking=accept-new",
+]
 
 
 def run(cmd: list[str], *, capture: bool = False, check: bool = True) -> subprocess.CompletedProcess:
@@ -116,6 +125,39 @@ def rebuild_backend() -> bool:
     if r.returncode != 0:
         print("构建输出(错误):", (r.stderr or "").strip()[-1500:])
         return False
+    return True
+
+
+def migrate_auth_database() -> bool:
+    step("3/5 执行登录权限数据库升级")
+    r = ssh(
+        "cd /opt/travel-data && "
+        "docker compose -f docker-compose.cloud.yml exec -T mysql "
+        "sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" "
+        "--default-character-set=utf8mb4 travel' "
+        "< sql/migrations/auth_rbac_upgrade.sql",
+        capture=True,
+    )
+    if r.returncode != 0:
+        print("数据库升级失败：")
+        print((r.stderr or r.stdout or "").strip()[-2000:])
+        return False
+    verify = ssh(
+        "cd /opt/travel-data && "
+        "docker compose -f docker-compose.cloud.yml exec -T mysql "
+        "sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" -N -e "
+        "\"SELECT COUNT(*) FROM information_schema.tables "
+        "WHERE table_schema='\\''travel'\\'' "
+        "AND table_name IN ('\\''admin_accounts'\\'', '\\''auth_sessions'\\'', "
+        "'\\''auth_login_audit'\\'');\"'",
+        capture=True,
+    )
+    count = (verify.stdout or "").strip()
+    if verify.returncode != 0 or count != "3":
+        print(f"数据库升级验证失败，权限表数量：{count or '未知'}")
+        print((verify.stderr or verify.stdout or "").strip()[-2000:])
+        return False
+    print("登录权限表验证通过 ✓")
     return True
 
 
@@ -201,6 +243,9 @@ def main() -> int:
     step("2/5 上传后端 Python 源码 + 构建配置")
     upload(BACKEND_FILES, "后端")
     upload(BUILD_FILES, "构建配置")
+    if not migrate_auth_database():
+        print("\n✗ 数据库升级未通过，已停止部署，后端代码没有更新")
+        return 1
     if not rebuild_backend():
         print("\n✗ 后端构建失败，请查看上面的错误输出")
         return 1

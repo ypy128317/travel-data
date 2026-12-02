@@ -62,7 +62,8 @@ createApp({
         lgErr.value = d.detail || '登录失败，请检查工号和密码';
       }
     }
-    function doLogout() {
+    async function doLogout() {
+      await gapi('/logout', { method: 'POST' });
       clearInterval(chatTimer);
       chatTimer = null;
       clearInterval(unreadTimer);
@@ -72,6 +73,23 @@ createApp({
       chatMessages.value = [];
       sessionStorage.removeItem(TOKEN_KEY);
       logged.value = false; guide.value = null; bookings.value = [];
+    }
+    async function changeGuidePassword() {
+      const oldPassword = prompt('请输入当前导游密码');
+      if (oldPassword === null) return;
+      const newPassword = prompt('请输入新密码（至少 8 位）');
+      if (newPassword === null) return;
+      const d = await gapi('/change-password', {
+        method: 'POST', body: { oldPassword, newPassword },
+      });
+      if (d.ok) {
+        alert('密码已修改，请重新登录');
+        sessionStorage.removeItem(TOKEN_KEY);
+        logged.value = false;
+        guide.value = null;
+      } else {
+        alert('修改失败：' + (d.detail || '未知错误'));
+      }
     }
     function go(m) { current.value = m; }
 
@@ -169,7 +187,7 @@ createApp({
 
     return {
       logged, lgNo, lgPass, lgErr, lgBusy, guide, current, pageTitle,
-      stat, pendingList, allList, doLogin, doLogout, go, loadAll,
+      stat, pendingList, allList, doLogin, doLogout, changeGuidePassword, go, loadAll,
       accept, decline, start, complete,
       chatOpen, chatBooking, chatMessages, chatContent, chatBusy, chatCanSend,
       chatTitle, chatError, chatLog, openChat, closeChat, sendChat, unreadFor,

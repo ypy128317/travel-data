@@ -10,17 +10,16 @@
 
 from __future__ import annotations
 
-import hashlib
-import hmac
-import time
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Header, Path, Query
 from pydantic import BaseModel, Field
 
-from ..config import GUIDE_DEMO_PASSWORD, GUIDE_TOKEN_SECRET
+from ..config import GUIDE_DEMO_PASSWORD, GUIDE_SESSION_HOURS
 from ..database import db_cursor, fetch_one
-from ..errors import conflict, not_found, unauthorized
+from ..dependencies import get_guide_id
+from ..errors import bad_request, conflict, not_found, unauthorized
 from ..guide_dispatch_service import (
     accept_dispatch,
     complete_service,
@@ -29,14 +28,21 @@ from ..guide_dispatch_service import (
     mask_contact,
     start_service,
 )
+from ..security import (
+    audit_login,
+    bearer_token,
+    hash_password,
+    issue_auth_session,
+    revoke_auth_session,
+    revoke_subject_sessions,
+    verify_password,
+)
 from ..utils import fix_mojibake, format_datetime, local_now, money
 
 router = APIRouter(prefix="/api/v1/guide-portal", tags=["guide-portal"])
 
-# 演示级配置（真实项目应接服务端账号体系）
-DEMO_PASSWORD = GUIDE_DEMO_PASSWORD
-TOKEN_SECRET = GUIDE_TOKEN_SECRET
-TOKEN_TTL_SECONDS = 7 * 24 * 3600
+MAX_LOGIN_ATTEMPTS = 5
+LOCK_MINUTES = 15
 
 LEVEL_LABEL = {"gold": "金牌导游", "senior": "高级导游", "standard": "标准导游"}
 STATUS_LABEL = {
@@ -59,41 +65,15 @@ class ActionBody(BaseModel):
     reply: str | None = Field(default=None, description="接单/拒单回复")
 
 
-# ---------- token：guideId + 过期时间 + HMAC 签名 ----------
-
-def _sign(payload: str) -> str:
-    return hmac.new(TOKEN_SECRET.encode(), payload.encode(), hashlib.sha256).hexdigest()
-
-
-def _make_token(guide_id: int) -> str:
-    payload = f"{guide_id}|{int(time.time()) + TOKEN_TTL_SECONDS}"
-    return f"{payload}|{_sign(payload)}"
-
-
-def _parse_token(token: str) -> int | None:
-    try:
-        parts = token.split("|")
-        if len(parts) != 3:
-            return None
-        payload = f"{parts[0]}|{parts[1]}"
-        if not hmac.compare_digest(_sign(payload), parts[2]):
-            return None
-        if int(parts[1]) < int(time.time()):
-            return None
-        return int(parts[0])
-    except Exception:
-        return None
+class ChangePasswordBody(BaseModel):
+    oldPassword: str
+    newPassword: str
 
 
 def current_guide(
     authorization: Annotated[str | None, Header(description="Bearer导游token")] = None,
 ) -> int:
-    if not authorization or not authorization.startswith("Bearer "):
-        raise unauthorized("导游未登录")
-    guide_id = _parse_token(authorization[7:].strip())
-    if guide_id is None:
-        raise unauthorized("登录已失效，请重新登录")
-    return guide_id
+    return get_guide_id(authorization)
 
 
 def _guide_payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -163,19 +143,121 @@ _BOOKING_SELECT = """
 
 
 @router.post("/login")
-def login(body: LoginBody) -> dict[str, Any]:
-    """导游用导游工号登录（演示密码统一）。"""
-    row = fetch_one(
-        "SELECT * FROM guides WHERE guide_no = %s AND status_code = 'active'",
-        (body.guideNo.strip(),),
-    )
-    if row is None or body.password != DEMO_PASSWORD:
+def login(
+    body: LoginBody,
+    user_agent: Annotated[str | None, Header(alias="User-Agent")] = None,
+) -> dict[str, Any]:
+    """导游使用个人工号和密码登录，成功后签发可撤销的服务端会话。"""
+    guide_no = body.guideNo.strip()
+    login_failed = False
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "SELECT * FROM guides WHERE guide_no = %s FOR UPDATE",
+            (guide_no,),
+        )
+        row = cursor.fetchone()
+        if row is None or row["status_code"] == "inactive":
+            raise unauthorized("工号或密码错误")
+        now = local_now()
+        if row["locked_until"] is not None and row["locked_until"] > now:
+            raise unauthorized("登录失败次数过多，请稍后再试")
+        stored = row.get("password_hash")
+        password_ok = verify_password(body.password, stored)
+        if not stored and body.password == GUIDE_DEMO_PASSWORD:
+            password_ok = True
+            cursor.execute(
+                "UPDATE guides SET password_hash = %s WHERE id = %s",
+                (hash_password(body.password), row["id"]),
+            )
+        if not password_ok:
+            attempts = int(row["failed_login_attempts"] or 0) + 1
+            locked_until = (
+                now + timedelta(minutes=LOCK_MINUTES)
+                if attempts >= MAX_LOGIN_ATTEMPTS
+                else None
+            )
+            cursor.execute(
+                """
+                UPDATE guides
+                SET failed_login_attempts = %s,
+                    locked_until = %s,
+                    updated_at = %s
+                WHERE id = %s
+                """,
+                (attempts, locked_until, now, row["id"]),
+            )
+            login_failed = True
+        else:
+            cursor.execute(
+                """
+                UPDATE guides
+                SET failed_login_attempts = 0,
+                    locked_until = NULL,
+                    last_login_at = %s,
+                    updated_at = %s
+                WHERE id = %s
+                """,
+                (now, now, row["id"]),
+            )
+    if login_failed:
+        audit_login(
+            subject_type="guide",
+            identifier=guide_no,
+            success=False,
+            reason="工号或密码错误",
+            user_agent=user_agent,
+        )
         raise unauthorized("工号或密码错误")
+    token, expires_at = issue_auth_session(
+        subject_type="guide",
+        subject_id=int(row["id"]),
+        ttl_hours=GUIDE_SESSION_HOURS,
+        user_agent=user_agent,
+    )
+    audit_login(
+        subject_type="guide",
+        identifier=guide_no,
+        success=True,
+        user_agent=user_agent,
+    )
     return {
         "ok": True,
-        "token": _make_token(int(row["id"])),
+        "token": token,
+        "expiresAt": expires_at.strftime("%Y-%m-%d %H:%M:%S"),
         "guide": _guide_payload(row),
     }
+
+
+@router.post("/logout")
+def logout(authorization: Annotated[str | None, Header()] = None) -> dict[str, bool]:
+    token = bearer_token(authorization)
+    if token:
+        revoke_auth_session(token)
+    return {"ok": True}
+
+
+@router.post("/change-password")
+def change_password(
+    body: ChangePasswordBody,
+    guide_id: Annotated[int, Depends(current_guide)],
+) -> dict[str, bool]:
+    if len(body.newPassword) < 8:
+        raise bad_request("新密码至少 8 位")
+    row = fetch_one(
+        "SELECT password_hash FROM guides WHERE id = %s",
+        (guide_id,),
+    )
+    if row is None:
+        raise unauthorized("导游账号不存在")
+    if not verify_password(body.oldPassword, row["password_hash"]):
+        raise bad_request("原密码错误")
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "UPDATE guides SET password_hash = %s, updated_at = %s WHERE id = %s",
+            (hash_password(body.newPassword), local_now(), guide_id),
+        )
+    revoke_subject_sessions("guide", guide_id)
+    return {"ok": True}
 
 
 @router.get("/me")

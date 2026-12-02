@@ -278,7 +278,17 @@ function renderCtxBar(){
   bar.innerHTML=chips.join('<span class="ctx-sep">›</span>')+'<span class="ctx-hint">点击状态可跳转</span>';
 }
 function gotoCtx(p){
-  if(p==='trade'&&CTX.orderId){trade.step=4;setFlow('pay');}
+  if(p==='trade'&&CTX.orderId){
+    // 刷新页面后 trade 内存对象已清空，先用全局状态回填，避免凭证显示 #null / ¥0.00
+    if(!trade.orderId){
+      trade.orderId=CTX.orderId;
+      trade.paymentNo=CTX.paymentNo;
+      trade.amount=CTX.amount;
+      trade.payMethod=CTX.payMethod;
+      trade.user=CTX.userId||currentUid();
+    }
+    trade.step=4;setFlow('pay');
+  }
   else if(p==='search')setFlow('search');
   else if(p==='refund')setFlow('refund');
   else if(p==='guides'){switchPanel('guides');return;}
@@ -639,29 +649,42 @@ async function createOrder(){
   const pname=document.getElementById('t-pname').value;
   const d1=document.getElementById('t-date').value, d2=document.getElementById('t-date2').value;
   const u=document.getElementById('t-uid').value;
-  let item;
-  if(trade.preset && trade.preset.item && +document.getElementById('t-pid').value===trade.preset.item.productId){
-    // 用 suggest 返回的完整参数（保留 travelTime / travelerIds）
-    item={...trade.preset.item};
-    item.productName=pname;
+  // 联程：preset.items 是两段完整商品，全部下单，一次支付合计金额
+  const multi=trade.preset && Array.isArray(trade.preset.items) && trade.preset.items.length>1;
+  let items;
+  if(multi){
+    items=trade.preset.items.map(x=>({...x}));
   } else {
-    item={productTypeCode:type,productId:pid,productName:pname,quantity:1};
-    if(type==='hotel_room'){item.checkInDate=d1;item.checkOutDate=d2;}
-    else { item.travelTime=d1+' 10:00:00'; }
+    let item;
+    if(trade.preset && trade.preset.item && +document.getElementById('t-pid').value===trade.preset.item.productId){
+      // 用 suggest 返回的完整参数（保留 travelTime / travelerIds）
+      item={...trade.preset.item};
+      item.productName=pname;
+    } else {
+      item={productTypeCode:type,productId:pid,productName:pname,quantity:1};
+      if(type==='hotel_room'){item.checkInDate=d1;item.checkOutDate=d2;}
+      else { item.travelTime=d1+' 10:00:00'; }
+    }
+    items=[item];
   }
   // 统一兜底：机票/火车/汽车等需要出行人的商品，无论从哪个入口进入，
   // 只要缺 travelerIds 就自动查第一个出行人补齐，避免"必须传入 travelerId"报错
-  if(REQUIRES_TRAVELER.has(item.productTypeCode||type)){
-    const hasIds=Array.isArray(item.travelerIds)&&item.travelerIds.length>0;
-    if(!hasIds){
-      const tr=await api('/api/v1/me/travelers',{params:{pageNo:1,pageSize:20},headers:{'X-User-Id':u}});
-      const list=tr.data?.list||[];
-      const qty=Math.max(1,+item.quantity||1);
-      const ids=list.slice(0,qty).map(t=>t.travelerId).filter(x=>x!=null);
-      if(ids.length)item.travelerIds=ids;
+  let travelers=null;
+  for(const item of items){
+    if(REQUIRES_TRAVELER.has(item.productTypeCode||type)){
+      const hasIds=Array.isArray(item.travelerIds)&&item.travelerIds.length>0;
+      if(!hasIds){
+        if(!travelers){
+          const tr=await api('/api/v1/me/travelers',{params:{pageNo:1,pageSize:20},headers:{'X-User-Id':u}});
+          travelers=tr.data?.list||[];
+        }
+        const qty=Math.max(1,+item.quantity||1);
+        const ids=travelers.slice(0,qty).map(t=>t.travelerId).filter(x=>x!=null);
+        if(ids.length)item.travelerIds=ids;
+      }
     }
   }
-  const body={orderTypeCode:type,sourceChannelCode:'app',currencyCode:'CNY',items:[item],usePoints:false};
+  const body={orderTypeCode:type,sourceChannelCode:'app',currencyCode:'CNY',items,usePoints:false};
   const box=document.getElementById('t-resp'); box.innerHTML='<div class="loading"><span class="spin"></span>提交中...</div>';
   try{
     const r=await api('/api/v1/orders',{method:'POST',body,headers:{'X-User-Id':u}});
@@ -1231,15 +1254,37 @@ function insertAgentFlights(match,city){
     });
   }
 }
-/* 预订联程：依次把两段航班带入收银台（第一段下单后提示继续第二段） */
+/* 预订联程：两段航班合并成一个订单，一次支付合计票价 */
 async function agentBuyConnecting(idx){
   if(!requireLogin('下单购买'))return;
   const combo=(window.__agentFlightMatch?.connecting||[])[idx];
   if(!combo||!combo.legs?.length){toast('联程信息已过期，请重新匹配');return;}
-  const first=combo.legs[0];
-  toast('联程需分段出票，先带你预订第一段：'+first.flightNo+'（'+CITYNAME(first.departureAreaId)+'→'+CITYNAME(first.arrivalAreaId)+'）');
-  window.__agentConnectingQueue=combo.legs.slice(1); // 剩余段暂存，支付后可提示继续
-  agentBuyFlight(first.departureId);
+  toast('正在为联程两段匹配可售舱位…');
+  const items=[];
+  for(const leg of combo.legs){
+    const date=(leg.departureTime||'').slice(0,10)||daysFromNow(6);
+    let sug=null;
+    try{
+      sug=await api('/api/meta/order-suggest',{method:'POST',body:{
+        type:'flight',refId:leg.departureId,date,userId:+currentUid(),
+        inventoryId:leg.minPriceInventoryId||null
+      }});
+    }catch(e){}
+    if(!sug||!sug.ok||!sug.data?.ok){
+      toast('航班 '+leg.flightNo+' 当前无可售舱位，换一个联程试试');
+      return;
+    }
+    items.push({...sug.data.item});
+  }
+  const names=items.map(x=>x.productName||'航班');
+  trade={step:1,orderId:null,items,paymentNo:null,amount:null,
+    preset:{items,connecting:true,label:names.join(' + ')}};
+  setCtx({product:{name:names.join(' + '),refId:items[0]?.productId,type:'flight_cabin',price:combo.totalPrice},
+    orderId:null,paymentNo:null,paid:false,refundId:null});
+  setFlow('trade');switchPanel('trade');renderTrade();
+  const resp=document.getElementById('t-resp');
+  if(resp)resp.innerHTML=`<div class="note" style="color:#1a7f37">已从 AI 规划带入联程 ${names.length} 段：<b>${esc(names.join(' + '))}</b>。合计 ¥${Number(combo.totalPrice||0).toFixed(0)}，一次下单即可。</div>`;
+  toast('已带入联程 '+names.length+' 段，合计 ¥'+Number(combo.totalPrice||0).toFixed(0));
 }
 /* 切换出发城市后重新匹配航班 */
 async function refreshAgentFlights(){
@@ -2266,8 +2311,9 @@ function renderTrade(){
   });
   const b=document.getElementById('trade-body');if(!b)return;
   const pre=trade.preset, it=pre?pre.item:null;
+  const multi=pre&&Array.isArray(pre.items)&&pre.items.length>1;
   const ptype=it?it.productTypeCode:'hotel_room';
-  const pid=it?it.productId:1, pname=it?it.productName:'演示商品';
+  const pid=it?it.productId:1, pname=multi?(pre.label||'联程 '+pre.items.length+' 段'):(it?it.productName:'演示商品');
   const d1=it?(it.checkInDate||(it.travelTime||'').slice(0,10)):daysFromNow(6);
   const d2=it?(it.checkOutDate||daysFromNow(8)):daysFromNow(8);
   const typeLabel=TYPE_LABEL[ptype]||'商品';
@@ -2362,19 +2408,25 @@ function renderTrade(){
     document.getElementById('t-submit').onclick=payCallback;
   } else {
     const paid=CTX.paid!==false;
+    // 刷新页面或从状态条跳转时 trade 可能为空，统一用 CTX 兜底
+    const oid=trade.orderId||CTX.orderId;
+    const orderNo=trade.orderNo||CTX.orderNo||('#'+oid);
+    const paymentNo=trade.paymentNo||CTX.paymentNo||'-';
+    const payMethod=trade.payMethod||CTX.payMethod||'alipay';
+    const amount=trade.amount!=null?trade.amount:CTX.amount;
     b.innerHTML=`<div class="card">
-      <h2>④ 支付完成 · 电子凭证 <span class="api-tag">GET /api/v1/orders/${trade.orderId}</span></h2>
+      <h2>④ 支付完成 · 电子凭证 <span class="api-tag">GET /api/v1/orders/${oid}</span></h2>
       <div class="ticket">
-        <div class="ticket-top"><div class="tk-ico">🎫</div><div><h3>云游旅行 · 出行凭证</h3><p>${esc(pname)}</p></div></div>
+        <div class="ticket-top"><div class="tk-ico">🎫</div><div><h3>云游旅行 · 出行凭证</h3><p id="v-pname">${esc(pname)}</p></div></div>
         <div class="ticket-body">
-          <div style="text-align:center;margin-bottom:12px"><span class="ok-badge">✓ ${paid?'支付成功':'订单已生成'}</span></div>
-          <div class="co-line"><span class="k">订单编号</span><span class="v">${esc(trade.orderNo||('#'+trade.orderId))}</span></div>
-          <div class="co-line"><span class="k">支付单号</span><span class="v" style="font-size:11px">${esc(trade.paymentNo||'-')}</span></div>
-          <div class="co-line"><span class="k">支付方式</span><span class="v">${esc(PAY_LABEL[trade.payMethod]||'支付宝')}</span></div>
-          <div class="co-line"><span class="k">出行日期</span><span class="v">${esc(d1)}</span></div>
-          <div class="co-line"><span class="k">实付金额</span><span class="v" style="color:var(--price,#e11d48);font-size:17px">¥${Number(trade.amount||0).toFixed(2)}</span></div>
+          <div style="text-align:center;margin-bottom:12px"><span class="ok-badge" id="v-status">✓ ${paid?'支付成功':'订单已生成'}</span></div>
+          <div class="co-line"><span class="k">订单编号</span><span class="v" id="v-orderno">${esc(orderNo)}</span></div>
+          <div class="co-line"><span class="k">支付单号</span><span class="v" id="v-paymentno" style="font-size:11px">${esc(paymentNo)}</span></div>
+          <div class="co-line"><span class="k">支付方式</span><span class="v" id="v-paymethod">${esc(PAY_LABEL[payMethod]||payMethod||'支付宝')}</span></div>
+          <div class="co-line"><span class="k">出行日期</span><span class="v" id="v-traveldate">${esc(d1)}</span></div>
+          <div class="co-line"><span class="k">实付金额</span><span class="v" id="v-amount" style="color:var(--price,#e11d48);font-size:17px">¥${Number(amount||0).toFixed(2)}</span></div>
           <div class="barcode"></div>
-          <div style="text-align:center;font-size:10px;color:var(--muted)">${esc(trade.orderNo||trade.orderId)}</div>
+          <div style="text-align:center;font-size:10px;color:var(--muted)" id="v-code">${esc(orderNo)}</div>
         </div>
         <div class="ticket-foot">本凭证由云游旅行平台生成 · 可在"售后退款"中申请退订</div>
       </div>
@@ -2388,12 +2440,41 @@ function renderTrade(){
       <div id="t-resp" style="margin-top:14px"></div></div>`;
     document.getElementById('t-submit')?.remove();
     document.getElementById('t-resp').innerHTML=`<div class="note" style="text-align:center;color:#1a7f37">订单、支付单与金额已进入全站状态条，可继续退款、找导游或在控制台调试，无需重新填参数。</div>`;
+    // 从后端拉真实订单详情回填凭证，确保刷新/跳转后显示的是落库数据
+    if(oid)loadVoucherDetail(oid);
     document.getElementById('t-goto-guide').onclick=()=>{switchPanel('guides');loadGuides();loadMyBookings();toast('已带入当前城市，挑一位导游吧');};
     document.getElementById('t-goto-refund').onclick=gotoRefundWithOrder;
     document.getElementById('t-goto-member').onclick=()=>{setFlow('pay');switchPanel('member');loadMember();loadPoints();toast('已带入用户 #'+currentUid()+'，积分流水已刷新');};
     document.getElementById('t-goto-console').onclick=()=>openConsoleFor('/api/v1/orders/{orderId}');
     document.getElementById('t-again').onclick=()=>{trade={step:1,orderId:null,items:[],paymentNo:null,amount:null,preset:null};setCtx({orderId:null,paymentNo:null,paid:false,refundId:null});renderTrade();};
   }
+}
+/* 用真实订单详情刷新电子凭证，避免刷新页面后显示 null / ¥0.00 */
+async function loadVoucherDetail(oid){
+  const r=await api(`/api/v1/orders/${oid}`);
+  if(!r.ok||!r.data)return;
+  const d=r.data;
+  const set=(id,v)=>{const el=document.getElementById(id);if(el&&v!=null&&v!=='')el.textContent=v;};
+  const allItems=d.items||[], first=allItems[0];
+  if(first){
+    if(allItems.length>1)set('v-pname',allItems.map(x=>x.productName).join(' + '));
+    else set('v-pname',first.productName);
+    const td=(first.travelTime||first.checkInDate||'').slice(0,10);
+    if(td)set('v-traveldate',td);
+  }
+  set('v-orderno',d.orderNo||('#'+oid));
+  set('v-code',d.orderNo||('#'+oid));
+  if(d.payableAmount!=null)set('v-amount','¥'+Number(d.payableAmount).toFixed(2));
+  const pay=(d.payments||[]).find(p=>p.statusCode==='success')||(d.payments||[])[0];
+  if(pay){
+    set('v-paymentno',pay.paymentNo||'-');
+    set('v-paymethod',PAY_LABEL[pay.paymentMethodCode]||pay.paymentMethodCode||'支付宝');
+    if(pay.paidAt)set('v-status','✓ 支付成功');
+  }
+  if(d.statusCode==='paid'||d.statusCode==='success')set('v-status','✓ 支付成功');
+  trade.orderNo=d.orderNo||trade.orderNo;
+  trade.amount=d.payableAmount!=null?d.payableAmount:trade.amount;
+  setCtx({orderId:oid,amount:trade.amount,paymentNo:pay?pay.paymentNo:CTX.paymentNo,paid:true});
 }
 const PAY_LABEL={alipay:'支付宝',wechat:'微信支付',unionpay:'银联在线'};
 function selectPayMethod(code,el){

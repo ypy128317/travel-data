@@ -35,11 +35,11 @@ from ..config import (
 )
 from ..database import db_cursor, fetch_one
 from ..errors import bad_request, conflict, unauthorized
+from ..security import hash_password, verify_password
 from ..utils import local_now
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
-PBKDF2_ROUNDS = 120_000
 SESSION_HOURS = 72
 PHONE_RE = re.compile(r"^1\d{10}$")
 EMAIL_RE = re.compile(r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
@@ -73,25 +73,6 @@ class RegisterBody(BaseModel):
 class LoginBody(BaseModel):
     account: str = Field(description="手机号或邮箱")
     password: str = Field(description="密码")
-
-
-def hash_password(raw: str, salt: str | None = None) -> str:
-    salt = salt or secrets.token_hex(16)
-    digest = hashlib.pbkdf2_hmac("sha256", raw.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS).hex()
-    return f"pbkdf2_sha256${salt}${digest}"
-
-
-def verify_password(raw: str, stored: str | None) -> bool:
-    if not stored:
-        return False
-    try:
-        algo, salt, expected = stored.split("$", 2)
-        if algo != "pbkdf2_sha256":
-            return False
-        actual = hashlib.pbkdf2_hmac("sha256", raw.encode("utf-8"), salt.encode("utf-8"), PBKDF2_ROUNDS).hex()
-        return hmac.compare_digest(actual, expected)
-    except (ValueError, TypeError):
-        return False
 
 
 logger = logging.getLogger(__name__)

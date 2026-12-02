@@ -28,12 +28,11 @@ MODEL_NAME = os.environ.get("MODEL_NAME", "qwen-flash")
 
 # 导游接单平台
 GUIDE_DEMO_PASSWORD = os.environ.get("GUIDE_DEMO_PASSWORD", "123456")
-GUIDE_TOKEN_SECRET = os.environ.get(
-    "GUIDE_TOKEN_SECRET", "yunyou-guide-portal-demo-secret-2026"
-)
 GUIDE_PLATFORM_COMMISSION_RATE = os.environ.get(
     "GUIDE_PLATFORM_COMMISSION_RATE", "0.15"
 )
+ADMIN_SESSION_HOURS = int(os.environ.get("ADMIN_SESSION_HOURS", "12"))
+GUIDE_SESSION_HOURS = int(os.environ.get("GUIDE_SESSION_HOURS", "72"))
 
 # 高德地图 Key + 安全密钥（后端注入，不暴露到前端源码）
 # JS API 2.0 强制要求 securityJsCode，两个都要配置地图才能加载

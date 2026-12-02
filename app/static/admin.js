@@ -61,6 +61,11 @@ createApp({
           method: opt.method || 'GET', headers: h,
           body: opt.body ? JSON.stringify(opt.body) : undefined,
         });
+        if (r.status === 401) {
+          sessionStorage.removeItem(TOKEN_KEY);
+          sessionStorage.removeItem(USER_KEY);
+          logged.value = false;
+        }
         return await r.json();
       } catch (e) { return { ok: false, message: String(e) }; }
     }
@@ -193,13 +198,31 @@ createApp({
       lgBusy.value = false;
       if (d.ok) {
         sessionStorage.setItem(TOKEN_KEY, d.token);
-        sessionStorage.setItem(USER_KEY, d.username || lgUser.value.trim());
+        sessionStorage.setItem(USER_KEY, d.displayName || d.username || lgUser.value.trim());
         enter();
-      } else lgErr.value = d.message || '登录失败，请重试';
+      } else lgErr.value = d.detail || d.message || '登录失败，请重试';
     }
-    function doLogout() {
+    async function doLogout() {
+      await aapi('/logout', { method: 'POST' });
       sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(USER_KEY);
       logged.value = false;
+    }
+    async function changeAdminPassword() {
+      const oldPassword = prompt('请输入当前管理员密码');
+      if (oldPassword === null) return;
+      const newPassword = prompt('请输入新密码（至少 8 位）');
+      if (newPassword === null) return;
+      const d = await aapi('/change-password', {
+        method: 'POST', body: { oldPassword, newPassword },
+      });
+      if (d.ok) {
+        alert('密码已修改，请重新登录');
+        sessionStorage.removeItem(TOKEN_KEY);
+        sessionStorage.removeItem(USER_KEY);
+        logged.value = false;
+      } else {
+        alert('修改失败：' + (d.detail || d.message || '未知错误'));
+      }
     }
     function enter() {
       who.value = sessionStorage.getItem(USER_KEY) || 'admin';
@@ -304,13 +327,19 @@ createApp({
     }
 
     /* ---------- 启动 ---------- */
-    onMounted(() => { if (sessionStorage.getItem(TOKEN_KEY)) enter(); });
+    onMounted(async () => {
+      if (!sessionStorage.getItem(TOKEN_KEY)) return;
+      const me = await aapi('/me');
+      if (!me.ok) return;
+      sessionStorage.setItem(USER_KEY, me.displayName || me.username || '管理员');
+      enter();
+    });
 
     return {
       logged, lgUser, lgPass, lgErr, lgBusy, who,
       navs, current, pageTitle, todayLine,
       cards, tables, ui, statusOpts, aiMini, aiCaps, aiCities, aiModel,
-      fmtNum, doLogin, doLogout, go, exportCsv,
+      fmtNum, doLogin, doLogout, changeAdminPassword, go, exportCsv,
     };
   },
 }).mount('#app');

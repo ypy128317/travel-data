@@ -7,22 +7,33 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Header, Query
 from pydantic import BaseModel
 
-from ..database import fetch_all, fetch_one
+from ..config import ADMIN_SESSION_HOURS
+from ..database import db_cursor, fetch_all, fetch_one
+from ..dependencies import AdminPrincipal, require_admin, require_admin_operator
+from ..errors import bad_request, unauthorized
 from ..guide_dispatch_service import expire_dispatch_tasks
 from ..knowledge import KB
+from ..security import (
+    audit_login,
+    bearer_token,
+    hash_password,
+    issue_auth_session,
+    revoke_auth_session,
+    revoke_subject_sessions,
+    verify_password,
+)
 from ..utils import fix_mojibake
+from ..utils import local_now
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
-# 演示级账号（真实项目应接入服务端 session / JWT + 数据库用户表）
-ADMIN_USER = "admin"
-ADMIN_PASSWORD = "123456"
-DEMO_TOKEN = "yunyou-admin-demo-token"
+MAX_LOGIN_ATTEMPTS = 5
+LOCK_MINUTES = 15
 
 # 枚举中文映射
 ORDER_TYPE_LABEL = {
@@ -65,6 +76,11 @@ class LoginBody(BaseModel):
     password: str = ""
 
 
+class ChangePasswordBody(BaseModel):
+    oldPassword: str
+    newPassword: str
+
+
 def _safe_all(sql: str, params: Any = None) -> list[dict[str, Any]]:
     try:
         return fetch_all(sql, params)
@@ -87,14 +103,138 @@ def _num(value: Any) -> float:
 
 
 @router.post("/login")
-def login(body: LoginBody) -> dict[str, Any]:
-    """演示级登录：账号 admin / 密码 123456。"""
-    if body.username == ADMIN_USER and body.password == ADMIN_PASSWORD:
-        return {"ok": True, "token": DEMO_TOKEN, "username": ADMIN_USER}
-    return {"ok": False, "message": "账号或密码错误"}
+def login(
+    body: LoginBody,
+    user_agent: Annotated[str | None, Header(alias="User-Agent")] = None,
+) -> dict[str, Any]:
+    """管理员账号密码登录，账号与密码均来自数据库。"""
+    username = (body.username or "").strip().lower()
+    if not username or not body.password:
+        raise bad_request("请输入管理员账号和密码")
+
+    login_failed = False
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "SELECT * FROM admin_accounts WHERE username = %s FOR UPDATE",
+            (username,),
+        )
+        account = cursor.fetchone()
+        if account is None:
+            raise unauthorized("账号或密码错误")
+        if account["status_code"] != "active":
+            raise unauthorized("管理员账号已停用")
+        now = local_now()
+        if account["locked_until"] is not None and account["locked_until"] > now:
+            raise unauthorized("登录失败次数过多，请稍后再试")
+        if not verify_password(body.password, account["password_hash"]):
+            attempts = int(account["failed_login_attempts"] or 0) + 1
+            locked_until = (
+                now + timedelta(minutes=LOCK_MINUTES)
+                if attempts >= MAX_LOGIN_ATTEMPTS
+                else None
+            )
+            cursor.execute(
+                """
+                UPDATE admin_accounts
+                SET failed_login_attempts = %s,
+                    locked_until = %s,
+                    updated_at = %s
+                WHERE id = %s
+                """,
+                (attempts, locked_until, now, account["id"]),
+            )
+            login_failed = True
+        else:
+            cursor.execute(
+                """
+                UPDATE admin_accounts
+                SET failed_login_attempts = 0,
+                    locked_until = NULL,
+                    last_login_at = %s,
+                    updated_at = %s
+                WHERE id = %s
+                """,
+                (now, now, account["id"]),
+            )
+
+    if login_failed:
+        audit_login(
+            subject_type="admin",
+            identifier=username,
+            success=False,
+            reason="密码错误",
+            user_agent=user_agent,
+        )
+        raise unauthorized("账号或密码错误")
+
+    token, expires_at = issue_auth_session(
+        subject_type="admin",
+        subject_id=int(account["id"]),
+        ttl_hours=ADMIN_SESSION_HOURS,
+        user_agent=user_agent,
+    )
+    audit_login(
+        subject_type="admin",
+        identifier=username,
+        success=True,
+        user_agent=user_agent,
+    )
+    return {
+        "ok": True,
+        "token": token,
+        "username": account["username"],
+        "displayName": account["display_name"],
+        "roleCode": account["role_code"],
+        "expiresAt": expires_at.strftime("%Y-%m-%d %H:%M:%S"),
+    }
 
 
-@router.get("/overview")
+@router.post("/logout")
+def logout(authorization: Annotated[str | None, Header()] = None) -> dict[str, bool]:
+    token = bearer_token(authorization)
+    if token:
+        revoke_auth_session(token)
+    return {"ok": True}
+
+
+@router.get("/me")
+def me(
+    principal: Annotated[AdminPrincipal, Depends(require_admin)],
+) -> dict[str, Any]:
+    return {
+        "ok": True,
+        "accountId": principal.account_id,
+        "username": principal.username,
+        "displayName": principal.display_name,
+        "roleCode": principal.role_code,
+    }
+
+
+@router.post("/change-password")
+def change_password(
+    body: ChangePasswordBody,
+    principal: Annotated[AdminPrincipal, Depends(require_admin)],
+) -> dict[str, bool]:
+    if len(body.newPassword) < 8:
+        raise bad_request("新密码至少 8 位")
+    account = fetch_one(
+        "SELECT password_hash FROM admin_accounts WHERE id = %s",
+        (principal.account_id,),
+    )
+    if account is None:
+        raise unauthorized("管理员账号不存在")
+    if not verify_password(body.oldPassword, account["password_hash"]):
+        raise bad_request("原密码错误")
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "UPDATE admin_accounts SET password_hash = %s WHERE id = %s",
+            (hash_password(body.newPassword), principal.account_id),
+        )
+    revoke_subject_sessions("admin", principal.account_id)
+    return {"ok": True}
+
+
+@router.get("/overview", dependencies=[Depends(require_admin)])
 def overview() -> dict[str, Any]:
     """核心指标卡：订单、营收、用户、会员、退款、导游等。"""
     order = _safe_one("SELECT COUNT(*) c, COALESCE(SUM(paid_amount),0) revenue FROM orders") or {}
@@ -125,7 +265,7 @@ def overview() -> dict[str, Any]:
     }
 
 
-@router.get("/order-trend")
+@router.get("/order-trend", dependencies=[Depends(require_admin)])
 def order_trend(days: int = Query(default=14, ge=7, le=90)) -> dict[str, Any]:
     """最近 N 天订单量与营收趋势。"""
     start = (datetime.now() - timedelta(days=days - 1)).strftime("%Y-%m-%d")
@@ -145,7 +285,7 @@ def order_trend(days: int = Query(default=14, ge=7, le=90)) -> dict[str, Any]:
     return {"labels": labels, "counts": counts, "amounts": amounts}
 
 
-@router.get("/order-distribution")
+@router.get("/order-distribution", dependencies=[Depends(require_admin)])
 def order_distribution() -> dict[str, Any]:
     """订单类型分布 + 状态分布。"""
     type_rows = _safe_all("SELECT order_type_code k, COUNT(*) c FROM orders GROUP BY order_type_code")
@@ -161,7 +301,7 @@ def order_distribution() -> dict[str, Any]:
     return {"types": types, "statuses": statuses}
 
 
-@router.get("/orders")
+@router.get("/orders", dependencies=[Depends(require_admin)])
 def orders_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     """订单明细列表（含用户名）。"""
     rows = _safe_all(
@@ -186,7 +326,7 @@ def orders_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     return {"items": items, "total": len(items)}
 
 
-@router.get("/users")
+@router.get("/users", dependencies=[Depends(require_admin)])
 def users_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     """用户与会员等级列表。"""
     rows = _safe_all(
@@ -211,7 +351,7 @@ def users_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     return {"items": items, "total": len(items)}
 
 
-@router.get("/refunds")
+@router.get("/refunds", dependencies=[Depends(require_admin)])
 def refunds_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     """退款申请列表。"""
     rows = _safe_all(
@@ -233,7 +373,7 @@ def refunds_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]
     return {"items": items, "total": len(items)}
 
 
-@router.get("/guides")
+@router.get("/guides", dependencies=[Depends(require_admin)])
 def guides_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     """导游档案 + 预约记录。"""
     rows = _safe_all(
@@ -273,13 +413,15 @@ def guides_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
 
 @router.post("/guide-dispatch/expire")
 def expire_guide_dispatch(
+    principal: Annotated[AdminPrincipal, Depends(require_admin_operator)],
     limit: int = Query(default=100, ge=1, le=500),
 ) -> dict[str, int]:
     """运营定时任务入口：处理导游接单超时并自动进入下一轮派单。"""
+    del principal
     return expire_dispatch_tasks(limit=limit)
 
 
-@router.get("/ai-ops")
+@router.get("/ai-ops", dependencies=[Depends(require_admin)])
 def ai_ops() -> dict[str, Any]:
     """AI 运营数据：知识库覆盖 + 商品/攻略规模 + 预订联动。"""
     kb = KB.stats()

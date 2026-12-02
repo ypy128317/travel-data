@@ -37,4 +37,6 @@ WHERE password_hash IS NULL OR password_hash = '';
 --
 -- 演示账号：任意种子用户手机号（如 13000000001）+ 密码 123456 可登录。
 -- 新注册用户使用独立随机盐，算法一致。
+-- 管理员和导游的角色权限请在 auth_init.sql、guides.sql 后继续执行：
+-- sql/migrations/auth_rbac_upgrade.sql
 -- ============================================================
