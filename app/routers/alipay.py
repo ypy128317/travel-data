@@ -180,11 +180,37 @@ async def alipay_notify(request: Request) -> str:
 
 @router.get("/return", response_class=HTMLResponse)
 def alipay_return(request: Request) -> str:
-    """同步跳转返回页：展示结果并给出返回站内链接。"""
+    """同步跳转返回页：支付成功后自动带订单号回首页的电子凭证。"""
     params = dict(request.query_params)
     out_trade_no = params.get("out_trade_no", "")
     trade_status = params.get("trade_status", "")
     success = trade_status in {"TRADE_SUCCESS", "TRADE_FINISHED"}
+
+    # 只做展示与跳转，不写库：入账仍以异步通知 notify 为准。
+    # 用支付单号反查订单号，前端拿到 ?voucher=<orderId> 直接进凭证页。
+    order_id = None
+    if success and out_trade_no:
+        row = fetch_one(
+            "SELECT order_id FROM payments WHERE payment_no = %s LIMIT 1",
+            (out_trade_no,),
+        )
+        if row is not None:
+            order_id = int(row["order_id"])
+
+    voucher_url = f"/?voucher={order_id}" if order_id else "/"
+    link_text = "查看电子凭证" if order_id else "返回云游旅行"
+    # 通知可能比 return 稍晚到账，前端凭证页会延迟复查订单状态
+    hint = (
+        "支付成功，正在为你打开电子凭证…"
+        if order_id
+        else ("订单已生效，请返回页面查看行程进度。" if success else "支付结果以异步通知为准，请稍后刷新订单。")
+    )
+    # 普通字符串拼接，避免 f-string 里 JS 大括号转义问题
+    auto_jump = (
+        '<script>setTimeout(function(){location.replace("' + voucher_url + '");},1500);</script>'
+        if order_id
+        else ""
+    )
     title = "支付成功" if success else "支付处理中"
     color = "#16a34a" if success else "#d97706"
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -205,6 +231,6 @@ code{{background:#f1f5f9;padding:2px 8px;border-radius:6px;font-size:12px}}
 <div class="icon">{'✓' if success else '⏳'}</div>
 <h1>{title}</h1>
 <p>支付单号：<code>{out_trade_no or '-'}</code></p>
-<p>{'订单已生效，请返回页面查看行程进度。' if success else '支付结果以异步通知为准，请稍后刷新订单。'}</p>
-<a href="/">返回云游旅行</a>
-</div></body></html>"""
+<p>{hint}</p>
+<a href="{voucher_url}">{link_text}</a>
+</div></body>{auto_jump}</html>"""

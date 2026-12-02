@@ -2633,3 +2633,24 @@ function spotPhoto(name,city,type){
     }
   });
 })();
+
+/* ==================== 支付宝 return_url 回来后自动进入电子凭证 ====================
+   沙箱支付成功后跳 /?voucher=<orderId>，这里恢复状态并直接渲染凭证，
+   同时延迟复查订单（异步 notify 可能比 return 晚到账）。 */
+(function openVoucherFromReturn(){
+  try{
+    const params=new URLSearchParams(location.search);
+    const oid=Number(params.get('voucher')||0);
+    if(!oid) return;
+    // 清掉 URL 参数，避免刷新时重复触发
+    try{ history.replaceState(null,'',location.pathname); }catch(e){}
+    // 恢复全局交易状态，确保凭证显示落库数据
+    CTX.orderId=oid; CTX.paid=true;
+    trade.orderId=oid; trade.step=4;
+    setCtx({orderId:oid,paid:true});
+    setFlow('pay');
+    switchPanel('trade');
+    // 延迟复查：notify 可能稍晚入账，届时刷新凭证上的支付状态
+    setTimeout(()=>{ if(typeof loadVoucherDetail==='function') loadVoucherDetail(oid); },2500);
+  }catch(e){ console.warn('凭证跳转失败',e); }
+})();
