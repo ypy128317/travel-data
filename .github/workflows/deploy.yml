@@ -88,11 +88,10 @@ jobs:
             echo "::error title=Database migration failed::$MESSAGE"
             exit "$MIGRATION_STATUS"
           fi
-          COUNT=$(docker exec -i travel-mysql \
-            sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N -e "
-              SELECT COUNT(*) FROM information_schema.tables
-              WHERE table_schema='travel'
-                AND table_name IN ('admin_accounts','auth_sessions','auth_login_audit');"')
+          # 用 stdin 管道传 SQL：-e "...'travel'..." 会被 sh -c 的单引号嵌套吃掉，
+          # 变成 table_schema=travel（裸标识符）导致 Unknown column 报错、部署中断。
+          COUNT=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='travel' AND table_name IN ('admin_accounts','auth_sessions','auth_login_audit');\n" \
+            | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
           echo "登录权限表数量: $COUNT"
           test "$COUNT" = "3"
 
