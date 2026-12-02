@@ -28,20 +28,38 @@ FRONTEND_FILES = [
     ("app/static/index.html", "static/index.html"),
     ("app/static/app.js", "static/app.js"),
     ("app/static/map_template.html", "static/map_template.html"),
+    ("app/static/admin.html", "static/admin.html"),
+    ("app/static/admin.js", "static/admin.js"),
+    ("app/static/guide.html", "static/guide.html"),
+    ("app/static/guide.js", "static/guide.js"),
 ]
 # 后端：打进镜像的 Python 源码（改动才需要重建）
 BACKEND_FILES = [
     ("app/routers/ai.py", "app/routers/ai.py"),
     ("app/routers/auth.py", "app/routers/auth.py"),
     ("app/routers/guides.py", "app/routers/guides.py"),
+    ("app/routers/guide_portal.py", "app/routers/guide_portal.py"),
+    ("app/routers/guide_chat.py", "app/routers/guide_chat.py"),
+    ("app/routers/alipay.py", "app/routers/alipay.py"),
+    ("app/alipay_service.py", "app/alipay_service.py"),
     ("app/routers/orders.py", "app/routers/orders.py"),
     ("app/routers/users.py", "app/routers/users.py"),
     ("app/routers/refunds.py", "app/routers/refunds.py"),
+    ("app/routers/admin.py", "app/routers/admin.py"),
+    ("app/guide_dispatch_service.py", "app/guide_dispatch_service.py"),
+    ("app/guide_chat_service.py", "app/guide_chat_service.py"),
     ("app/dependencies.py", "app/dependencies.py"),
     ("app/main.py", "app/main.py"),
     ("app/knowledge.py", "app/knowledge.py"),
     ("app/config.py", "app/config.py"),
     ("app/database.py", "app/database.py"),
+]
+
+# 构建/编排配置：改依赖或 compose 环境变量时必须带上，否则服务器用旧配置重建
+BUILD_FILES = [
+    ("requirements.txt", "requirements.txt"),
+    ("pyproject.toml", "pyproject.toml"),
+    ("docker-compose.cloud.yml", "docker-compose.cloud.yml"),
 ]
 
 SSH_OPTS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "StrictHostKeyChecking=accept-new"]
@@ -180,8 +198,9 @@ def main() -> int:
     # 全量部署
     step("1/5 上传前端（挂载卷，刷新即生效）")
     upload(FRONTEND_FILES, "前端")
-    step("2/5 上传后端 Python 源码")
+    step("2/5 上传后端 Python 源码 + 构建配置")
     upload(BACKEND_FILES, "后端")
+    upload(BUILD_FILES, "构建配置")
     if not rebuild_backend():
         print("\n✗ 后端构建失败，请查看上面的错误输出")
         return 1

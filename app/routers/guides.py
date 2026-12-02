@@ -3,25 +3,36 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, time, timedelta
 from decimal import Decimal
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, Field
 
+from ..guide_dispatch_service import (
+    BOOKING_PAYMENT_TTL_MINUTES,
+    GUIDE_SERVICE_PRODUCT_TYPE,
+    cancel_booking as cancel_booking_service,
+    commission_split,
+    reserve_guide_locks,
+)
 from ..database import db_cursor, fetch_all, fetch_one
 from ..dependencies import get_login_user_id
-from ..errors import bad_request, conflict, not_found
+from ..errors import bad_request, conflict, forbidden, not_found
 from ..utils import fix_mojibake, format_date, format_datetime, local_now, make_no, money, parse_date
 
 router = APIRouter(prefix="/api/v1", tags=["guides"])
 
 LEVEL_LABEL = {"gold": "金牌导游", "senior": "高级导游", "standard": "标准导游"}
 BOOKING_STATUS_LABEL = {
+    "pending_payment": "待支付",
     "pending": "待导游确认",
     "confirmed": "已确认",
+    "in_service": "服务中",
     "completed": "已完成",
     "cancelled": "已取消",
+    "refunding": "退款处理中",
 }
 GUIDE_STATUS_LABEL = {"active": "可预约", "busy": "繁忙", "inactive": "已停用"}
 
@@ -39,6 +50,10 @@ def _loads(value: Any, default: Any) -> Any:
 
 class BookingCreateRequest(BaseModel):
     guideId: int = Field(description="导游 ID，对应 guides.id")
+    allocationMode: str = Field(
+        default="direct",
+        description="派单方式：direct=指定该导游，platform=平台匹配多名候选导游",
+    )
     serviceDate: str = Field(description="服务日期，格式 YYYY-MM-DD")
     days: int = Field(default=1, ge=1, le=15, description="服务天数")
     peopleCount: int = Field(default=1, ge=1, le=30, description="出行人数")
@@ -54,6 +69,10 @@ class BookingCancelRequest(BaseModel):
 
 class BookingConfirmRequest(BaseModel):
     reply: str = Field(default="已确认，期待为您服务！", description="导游确认回复")
+
+
+class BookingCompleteRequest(BaseModel):
+    remark: str = Field(default="服务已完成，期待下次同行！", description="服务完成备注")
 
 
 def _guide_payload(row: dict[str, Any]) -> dict[str, Any]:
@@ -86,9 +105,11 @@ def _booking_payload(row: dict[str, Any]) -> dict[str, Any]:
         "bookingNo": row["booking_no"],
         "userId": row["user_id"],
         "guideId": row["guide_id"],
-        "guideName": fix_mojibake(row["guide_name"]),
-        "guideLevel": LEVEL_LABEL.get(row["level_code"], row["level_code"]),
-        "guideAvatar": row["avatar_url"],
+        "guideName": fix_mojibake(row.get("guide_name")) or "平台匹配中",
+        "guideLevel": LEVEL_LABEL.get(
+            str(row.get("level_code") or ""), row.get("level_code")
+        ),
+        "guideAvatar": row.get("avatar_url"),
         "areaId": row["area_id"],
         "cityName": fix_mojibake(row["city_name"]),
         "serviceDate": str(row["service_date"]),
@@ -102,14 +123,43 @@ def _booking_payload(row: dict[str, Any]) -> dict[str, Any]:
         "remark": row["remark"],
         "planSummary": row["plan_summary"],
         "guideReply": row["guide_reply"],
+        "allocationMode": row.get("allocation_mode") or "direct",
+        "orderId": row.get("order_id"),
+        "orderNo": row.get("order_no"),
+        "orderStatusCode": row.get("order_status_code"),
+        "paymentStatusCode": row.get("payment_status_code"),
+        "payableAmount": money(row.get("payable_amount")),
+        "platformFee": money(row.get("platform_fee")),
+        "guideIncome": money(row.get("guide_income")),
+        "settlementStatus": row.get("settlement_status") or "unsettled",
+        "acceptDeadline": format_datetime(row.get("accept_deadline")),
+        "acceptedAt": format_datetime(row.get("accepted_at")),
+        "serviceStartedAt": format_datetime(row.get("service_started_at")),
+        "serviceFinishedAt": format_datetime(row.get("service_finished_at")),
+        "canPay": row["status_code"] == "pending_payment",
         "createdAt": format_datetime(row["created_at"]),
     }
 
 
 _BOOKING_SELECT = """
-    SELECT b.*, g.guide_name, g.level_code, g.avatar_url
+    SELECT
+        b.*,
+        g.guide_name,
+        g.level_code,
+        g.avatar_url,
+        o.order_no,
+        o.status_code AS order_status_code,
+        o.payable_amount,
+        (
+            SELECT p.status_code
+            FROM payments AS p
+            WHERE p.order_id = o.id
+            ORDER BY p.id DESC
+            LIMIT 1
+        ) AS payment_status_code
     FROM guide_bookings b
-    JOIN guides g ON g.id = b.guide_id
+    LEFT JOIN guides g ON g.id = b.guide_id
+    LEFT JOIN orders o ON o.id = b.order_id
 """
 
 
@@ -206,8 +256,12 @@ def create_booking(
     body: BookingCreateRequest,
     current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
-    """创建导游预约单：金额 = 导游日单价 × 天数，状态 pending。"""
+    """创建导游预约并生成待支付订单；支付成功后才进入导游派单。"""
     service_date = parse_date(body.serviceDate, "serviceDate")
+    if service_date < local_now().date():
+        raise bad_request("服务日期不能早于今天")
+    if body.allocationMode not in {"direct", "platform"}:
+        raise bad_request("allocationMode 只能是 direct 或 platform")
     guide = fetch_one(
         "SELECT * FROM guides WHERE id = %s AND status_code = 'active'",
         (body.guideId,),
@@ -215,7 +269,9 @@ def create_booking(
     if guide is None:
         raise not_found("导游不存在或当前不可预约")
     total = (Decimal(str(guide["price_per_day"])) * body.days).quantize(Decimal("0.01"))
+    platform_fee, guide_income = commission_split(total)
     now = local_now()
+    payment_expires_at = now + timedelta(minutes=BOOKING_PAYMENT_TTL_MINUTES)
     with db_cursor() as (_, cursor):
         booking_no = make_no("GB")
         cursor.execute(
@@ -224,8 +280,12 @@ def create_booking(
                 booking_no, user_id, guide_id, area_id, city_name, service_date, days,
                 people_count, total_amount, status_code, contact_name, contact_phone,
                 remark, plan_summary, guide_reply, confirmed_at, cancelled_at,
-                created_at, updated_at
-            ) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,'pending',%s,%s,%s,%s,NULL,NULL,NULL,%s,%s)
+                order_id, allocation_mode, platform_fee, guide_income,
+                settlement_status, dispatch_round, created_at, updated_at
+            ) VALUES (
+                %s,%s,%s,%s,%s,%s,%s,%s,%s,'pending_payment',%s,%s,%s,%s,
+                NULL,NULL,NULL,NULL,%s,%s,%s,'unsettled',0,%s,%s
+            )
             """,
             (
                 booking_no,
@@ -241,11 +301,96 @@ def create_booking(
                 body.contactPhone,
                 body.remark,
                 body.planSummary,
+                body.allocationMode,
+                platform_fee,
+                guide_income,
                 now,
                 now,
             ),
         )
         booking_id = cursor.lastrowid
+        if body.allocationMode == "direct":
+            reserve_guide_locks(
+                cursor,
+                booking_id=int(booking_id),
+                guide_id=int(guide["id"]),
+                service_date=service_date,
+                days=body.days,
+                expires_at=payment_expires_at,
+                now=now,
+            )
+        cursor.execute(
+            """
+            INSERT INTO orders (
+                order_no, user_id, order_type_code, status_code, currency_code,
+                goods_amount, marketing_discount_amount, coupon_discount_amount,
+                point_discount_amount, payable_amount, paid_amount, refunded_amount,
+                settlement_amount, source_channel_code, cancel_reason, paid_at,
+                finalized_at, created_at, updated_at
+            ) VALUES (
+                %s, %s, %s, 'pending_payment', 'CNY',
+                %s, 0.00, 0.00, 0.00, %s, NULL, NULL, %s, 'web',
+                NULL, NULL, NULL, %s, %s
+            )
+            """,
+            (
+                make_no("TR"),
+                current_user_id,
+                GUIDE_SERVICE_PRODUCT_TYPE,
+                total,
+                total,
+                guide_income,
+                now,
+                now,
+            ),
+        )
+        order_id = cursor.lastrowid
+        cursor.execute(
+            """
+            INSERT INTO order_items (
+                order_id, user_id, traveler_id, product_type_code, product_id,
+                product_name, sale_amount, refunded_amount, settlement_amount,
+                status_code, travel_time, travel_end_time, cancelled_at,
+                paid_at, refunded_at, completed_at, created_at, updated_at
+            ) VALUES (
+                %s, %s, NULL, %s, %s,
+                %s, %s, NULL, %s,
+                'pending_payment', %s, %s, NULL,
+                NULL, NULL, NULL, %s, %s
+            )
+            """,
+            (
+                order_id,
+                current_user_id,
+                GUIDE_SERVICE_PRODUCT_TYPE,
+                booking_id,
+                f"{fix_mojibake(guide['guide_name'])} {body.days}日导游服务",
+                total,
+                guide_income,
+                datetime.combine(service_date, time.min),
+                datetime.combine(service_date, time.min)
+                + timedelta(days=body.days),
+                now,
+                now,
+            ),
+        )
+        cursor.execute(
+            "UPDATE guide_bookings SET order_id = %s WHERE id = %s",
+            (order_id, booking_id),
+        )
+        cursor.execute(
+            """
+            INSERT INTO guide_booking_events (
+                booking_id, event_type, guide_id, operator_role, note, created_at
+            ) VALUES (%s, 'booking_created', %s, 'customer', %s, %s)
+            """,
+            (
+                booking_id,
+                guide["id"],
+                f"创建待支付订单 {order_id}，派单方式 {body.allocationMode}",
+                now,
+            ),
+        )
     row = fetch_one(_BOOKING_SELECT + " WHERE b.id = %s", (booking_id,))
     if row is None:
         raise conflict("预约单创建失败")
@@ -291,30 +436,18 @@ def cancel_booking(
     booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
     current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
-    now = local_now()
     with db_cursor() as (_, cursor):
-        cursor.execute(
-            """
-            SELECT id, status_code FROM guide_bookings
-            WHERE id = %s AND user_id = %s FOR UPDATE
-            """,
-            (booking_id, current_user_id),
-        )
-        row = cursor.fetchone()
-        if row is None:
-            raise not_found("预约单不存在")
-        if row["status_code"] in {"cancelled", "completed"}:
-            raise conflict("当前预约状态不可取消")
-        cursor.execute(
-            """
-            UPDATE guide_bookings
-            SET status_code = 'cancelled', cancelled_at = %s, guide_reply = %s, updated_at = %s
-            WHERE id = %s
-            """,
-            (now, f"游客取消：{body.reason}", now, booking_id),
+        result = cancel_booking_service(
+            cursor,
+            booking_id=booking_id,
+            user_id=current_user_id,
+            reason=body.reason,
+            now=local_now(),
         )
     row = fetch_one(_BOOKING_SELECT + " WHERE b.id = %s", (booking_id,))
-    return _booking_payload(row)
+    payload = _booking_payload(row)
+    payload["refundRequestId"] = result.get("refundRequestId")
+    return payload
 
 
 @router.post("/guide-bookings/{bookingId}/confirm")
@@ -323,25 +456,15 @@ def confirm_booking(
     booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
     current_user_id: Annotated[int, Depends(get_login_user_id)],
 ):
-    """演示导游接单确认（答辩可模拟导游侧操作）。"""
-    now = local_now()
-    with db_cursor() as (_, cursor):
-        cursor.execute(
-            "SELECT id, status_code FROM guide_bookings WHERE id = %s FOR UPDATE",
-            (booking_id,),
-        )
-        row = cursor.fetchone()
-        if row is None:
-            raise not_found("预约单不存在")
-        if row["status_code"] != "pending":
-            raise conflict("只有待确认的预约可以接单")
-        cursor.execute(
-            """
-            UPDATE guide_bookings
-            SET status_code = 'confirmed', guide_reply = %s, confirmed_at = %s, updated_at = %s
-            WHERE id = %s
-            """,
-            (body.reply, now, now, booking_id),
-        )
-    row = fetch_one(_BOOKING_SELECT + " WHERE b.id = %s", (booking_id,))
-    return _booking_payload(row)
+    """游客端不能代替导游执行接单。"""
+    raise forbidden("导游接单必须由导游本人登录 /guide 工作台操作")
+
+
+@router.post("/guide-bookings/{bookingId}/complete")
+def complete_booking(
+    body: BookingCompleteRequest,
+    booking_id: Annotated[int, Path(alias="bookingId", description="预约单 ID")],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """游客不能代替导游提交服务完成。"""
+    raise forbidden("服务完成必须由导游工作台操作，游客后续通过评价与售后处理异常")

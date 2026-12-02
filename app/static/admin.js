@@ -1,6 +1,7 @@
-/* 云游旅行 · 运营管理后台 —— Vue3 (Composition API) */
-const { createApp, ref, computed, onMounted } = Vue;
+/* 云游旅行 · 运营管理后台 —— Vue3 (Composition API) | 2026-12-01 增强版 */
+const { createApp, ref, computed, onMounted, nextTick } = Vue;
 const TOKEN_KEY = 'yunyou_admin_token';
+const USER_KEY = 'yunyou_admin_user';
 const charts = {};
 
 createApp({
@@ -33,11 +34,15 @@ createApp({
 
     /* ---------- 数据 ---------- */
     const cards = ref([]);
-    const tables = ref({ orders: '', users: '', refunds: '', guides: '', bookings: '' });
-    const aiMini = ref([]);
-    const aiCaps = ref([]);
-    const aiCities = ref([]);
-    const aiModel = ref('—');
+    const tableData = ref({ orders: [], users: [], refunds: [], guides: [], bookings: [] });
+    const ui = ref({
+      orders: { kw: '', status: '', page: 1, size: 10 },
+      users: { kw: '', status: '', page: 1, size: 10 },
+      refunds: { kw: '', status: '', page: 1, size: 10 },
+      guides: { kw: '', status: '', page: 1, size: 10 },
+      bookings: { kw: '', status: '', page: 1, size: 10 },
+    });
+    const aiMini = ref([]); const aiCaps = ref([]); const aiCities = ref([]); const aiModel = ref('—');
 
     /* ---------- 工具 ---------- */
     function fmtNum(n) {
@@ -46,12 +51,7 @@ createApp({
     }
     const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
       ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-    const stCls = s => 'st-' + String(s || '').replace(/\s/g, '_');
-    function table(cols, rows, rowFn) {
-      if (!rows || !rows.length) return '<div class="empty">暂无数据</div>';
-      return '<table><thead><tr>' + cols.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' +
-        rows.map(rowFn).join('') + '</tbody></table>';
-    }
+    const stCls = s => 'bd-' + String(s || '').replace(/\s/g, '_');
     async function aapi(path, opt = {}) {
       const h = { 'Content-Type': 'application/json' };
       const token = sessionStorage.getItem(TOKEN_KEY);
@@ -65,12 +65,117 @@ createApp({
       } catch (e) { return { ok: false, message: String(e) }; }
     }
 
+    /* ---------- 表格配置：列 / 展示 / 纯文本 / 状态列 ---------- */
+    const CFG = {
+      orders: {
+        cols: ['订单号', '用户', '类型', '状态', '应付', '实付', '创建时间'],
+        cell: [r => esc(r.orderNo), r => esc(r.user), r => esc(r.type),
+          r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`,
+          r => '¥' + Number(r.payable || 0).toFixed(2), r => r.paid ? '¥' + Number(r.paid).toFixed(2) : '—', r => esc(r.createdAt)],
+        plain: [r => r.orderNo, r => r.user, r => r.type, r => r.status, r => r.payable, r => r.paid, r => r.createdAt],
+        statusIdx: 3,
+      },
+      users: {
+        cols: ['ID', '昵称', '手机号', '状态', '会员等级', '积分', '注册日期'],
+        cell: [r => '<span class="mono">' + r.id + '</span>', r => esc(r.nickname), r => esc(r.phone),
+          r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`,
+          r => `<span class="bdg ${r.member === '金卡会员' ? 'bd-gold' : ''}">${esc(r.member)}</span>`,
+          r => r.points, r => esc(r.createdAt)],
+        plain: [r => r.id, r => r.nickname, r => r.phone, r => r.status, r => r.member, r => r.points, r => r.createdAt],
+        statusIdx: 3,
+      },
+      refunds: {
+        cols: ['退款单号', '状态', '申请金额', '核准金额', '申请时间'],
+        cell: [r => esc(r.no), r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`,
+          r => '¥' + Number(r.requested || 0).toFixed(2), r => r.approved ? '¥' + Number(r.approved).toFixed(2) : '—', r => esc(r.requestedAt)],
+        plain: [r => r.no, r => r.status, r => r.requested, r => r.approved, r => r.requestedAt],
+        statusIdx: 1,
+      },
+      guides: {
+        cols: ['导游', '城市', '等级', '评分', '带团数', '单价/天', '状态'],
+        cell: [r => esc(r.name), r => esc(r.city), r => esc(r.level),
+          r => '<span class="star">★ ' + Number(r.rating || 0).toFixed(2) + '</span>', r => r.services,
+          r => '¥' + Number(r.price || 0).toFixed(2),
+          r => `<span class="bdg ${stCls(r.status)}">${r.status === 'active' ? '可预约' : esc(r.status)}</span>`],
+        plain: [r => r.name, r => r.city, r => r.level, r => r.rating, r => r.services, r => r.price, r => r.status === 'active' ? '可预约' : r.status],
+        statusIdx: 6,
+      },
+      bookings: {
+        cols: ['预约单号', '城市', '服务日期', '天数', '金额', '状态'],
+        cell: [r => esc(r.no), r => esc(r.city), r => esc(r.date), r => r.days + ' 天',
+          r => '¥' + Number(r.amount || 0).toFixed(2), r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`],
+        plain: [r => r.no, r => r.city, r => r.date, r => r.days, r => r.amount, r => r.status],
+        statusIdx: 5,
+      },
+    };
+
+    /* 状态筛选选项（从数据实时提取） */
+    const statusOpts = computed(() => {
+      const out = {};
+      Object.keys(CFG).forEach(k => {
+        const idx = CFG[k].statusIdx, set = new Set();
+        (tableData.value[k] || []).forEach(r => {
+          const v = CFG[k].plain[idx](r);
+          if (v != null && v !== '') set.add(String(v));
+        });
+        out[k] = [...set];
+      });
+      return out;
+    });
+
+    /* 分页条（按钮走全局函数，避免 v-html 内的事件绑定问题） */
+    function pager(k, page, pages, total) {
+      if (!total) return '<div class="tfoot"><span>共 0 条</span></div>';
+      let b = '';
+      const from = Math.max(1, page - 2), to = Math.min(pages, page + 2);
+      if (from > 1) b += `<button onclick="window.__ap('${k}',1)">«</button>`;
+      for (let p = from; p <= to; p++) b += `<button class="${p === page ? 'on' : ''}" onclick="window.__ap('${k}',${p})">${p}</button>`;
+      if (to < pages) b += `<button onclick="window.__ap('${k}',${pages})">»</button>`;
+      return `<div class="tfoot"><span>共 <b>${total}</b> 条 · 第 ${page}/${pages} 页 · 每页 ${ui.value[k].size} 条</span><div class="pager">${b}</div></div>`;
+    }
+
+    /* 表格渲染：搜索 → 状态筛选 → 分页 */
+    function renderTable(k) {
+      const cfg = CFG[k], st = ui.value[k];
+      const kw = (st.kw || '').trim().toLowerCase();
+      let list = tableData.value[k] || [];
+      if (kw) list = list.filter(r => cfg.plain.some(fn => String(fn(r) == null ? '' : fn(r)).toLowerCase().includes(kw)));
+      if (st.status) list = list.filter(r => String(cfg.plain[cfg.statusIdx](r)) === st.status);
+      const total = list.length, pages = Math.max(1, Math.ceil(total / st.size));
+      if (st.page > pages) st.page = pages;
+      const slice = list.slice((st.page - 1) * st.size, st.page * st.size);
+      if (!total) return '<div class="empty">没有匹配的数据，换个关键词或筛选条件试试</div>' + pager(k, st.page, pages, total);
+      let html = '<div class="table-wrap"><table><thead><tr>' + cfg.cols.map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>';
+      slice.forEach(r => { html += '<tr>' + cfg.cell.map(fn => '<td>' + fn(r) + '</td>').join('') + '</tr>'; });
+      html += '</tbody></table></div>' + pager(k, st.page, pages, total);
+      return html;
+    }
+    const tables = computed(() => {
+      const out = {};
+      Object.keys(CFG).forEach(k => { out[k] = renderTable(k); });
+      return out;
+    });
+    window.__ap = (k, p) => { ui.value[k].page = p; };
+
+    /* 导出 CSV */
+    function exportCsv(k) {
+      const cfg = CFG[k], rows = tableData.value[k] || [];
+      const lines = [cfg.cols.join(',')];
+      rows.forEach(r => lines.push(cfg.plain.map(fn => '"' + String(fn(r) == null ? '' : fn(r)).replace(/"/g, '""') + '"').join(',')));
+      const blob = new Blob(['\ufeff' + lines.join('\n')], { type: 'text/csv;charset=utf-8' });
+      const url = URL.createObjectURL(blob), a = document.createElement('a');
+      a.href = url; a.download = k + '_' + new Date().toISOString().slice(0, 10) + '.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
     /* ---------- ECharts ---------- */
     const AXIS = {
       axisLine: { lineStyle: { color: '#2a3a5c' } },
       axisLabel: { color: '#94a3b8', fontSize: 10 },
       splitLine: { lineStyle: { color: '#ffffff0d' } },
     };
+    const PIE_COLORS = ['#6366f1', '#22d3ee', '#a78bfa', '#34d399', '#fbbf24', '#f472b6', '#60a5fa'];
     function chart(id) {
       if (!window.echarts) return null;
       const el = document.getElementById(id);
@@ -86,17 +191,20 @@ createApp({
       lgErr.value = ''; lgBusy.value = true;
       const d = await aapi('/login', { method: 'POST', body: { username: lgUser.value.trim(), password: lgPass.value } });
       lgBusy.value = false;
-      if (d.ok) { sessionStorage.setItem(TOKEN_KEY, d.token); enter(); }
-      else lgErr.value = d.message || '登录失败，请重试';
+      if (d.ok) {
+        sessionStorage.setItem(TOKEN_KEY, d.token);
+        sessionStorage.setItem(USER_KEY, d.username || lgUser.value.trim());
+        enter();
+      } else lgErr.value = d.message || '登录失败，请重试';
     }
     function doLogout() {
-      sessionStorage.removeItem(TOKEN_KEY);
+      sessionStorage.removeItem(TOKEN_KEY); sessionStorage.removeItem(USER_KEY);
       logged.value = false;
     }
     function enter() {
-      who.value = sessionStorage.getItem('yunyou_admin_user') || 'admin';
+      who.value = sessionStorage.getItem(USER_KEY) || 'admin';
       logged.value = true;
-      go('dash');
+      nextTick(() => go('dash'));
     }
 
     /* ---------- 导航切换 ---------- */
@@ -129,13 +237,15 @@ createApp({
         series: [
           { name: '订单量', type: 'bar', data: t.counts, itemStyle: { color: '#6366f1', borderRadius: [4, 4, 0, 0] }, barMaxWidth: 18 },
           { name: '营收(元)', type: 'line', yAxisIndex: 1, data: t.amounts, smooth: true, symbolSize: 5,
-            lineStyle: { color: '#22d3ee', width: 2 }, itemStyle: { color: '#22d3ee' } },
+            lineStyle: { color: '#22d3ee', width: 2 }, itemStyle: { color: '#22d3ee' },
+            areaStyle: { color: new echarts.graphic.LinearGradient(0, 0, 0, 1,
+              [{ offset: 0, color: '#22d3ee33' }, { offset: 1, color: '#22d3ee00' }]) } },
         ],
       });
       const dist = await aapi('/order-distribution');
       const c2 = chart('chart-type');
       if (c2 && dist.types) c2.setOption({
-        backgroundColor: 'transparent', tooltip: { trigger: 'item' },
+        backgroundColor: 'transparent', color: PIE_COLORS, tooltip: { trigger: 'item' },
         legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 11 } },
         series: [{ type: 'pie', radius: ['42%', '68%'], center: ['50%', '44%'], avoidLabelOverlap: true,
           itemStyle: { borderColor: '#1a2740', borderWidth: 2 },
@@ -156,49 +266,12 @@ createApp({
     }
 
     /* ---------- 列表模块 ---------- */
-    async function loadOrders() {
-      const d = await aapi('/orders?limit=100');
-      tables.value = {
-        ...tables.value,
-        orders: table(['订单号', '用户', '类型', '状态', '应付', '实付', '创建时间'], d.items, r =>
-          `<tr><td>${esc(r.orderNo)}</td><td>${esc(r.user)}</td><td>${esc(r.type)}</td>
-           <td><span class="status ${stCls(r.status)}">${esc(r.status)}</span></td>
-           <td>¥${r.payable.toFixed(2)}</td><td>${r.paid ? '¥' + r.paid.toFixed(2) : '—'}</td><td>${esc(r.createdAt)}</td></tr>`),
-      };
-    }
-    async function loadUsers() {
-      const d = await aapi('/users?limit=100');
-      tables.value = {
-        ...tables.value,
-        users: table(['ID', '昵称', '手机号', '状态', '会员等级', '积分', '注册日期'], d.items, r =>
-          `<tr><td>${r.id}</td><td>${esc(r.nickname)}</td><td>${esc(r.phone)}</td>
-           <td><span class="status ${stCls(r.status)}">${esc(r.status)}</span></td>
-           <td><span class="status ${r.member === '金卡会员' ? 'st-gold' : ''}">${esc(r.member)}</span></td>
-           <td>${r.points}</td><td>${esc(r.createdAt)}</td></tr>`),
-      };
-    }
-    async function loadRefunds() {
-      const d = await aapi('/refunds?limit=100');
-      tables.value = {
-        ...tables.value,
-        refunds: table(['退款单号', '状态', '申请金额', '核准金额', '申请时间'], d.items, r =>
-          `<tr><td>${esc(r.no)}</td><td><span class="status ${stCls(r.status)}">${esc(r.status)}</span></td>
-           <td>¥${r.requested.toFixed(2)}</td><td>${r.approved ? '¥' + r.approved.toFixed(2) : '—'}</td><td>${esc(r.requestedAt)}</td></tr>`),
-      };
-    }
+    async function loadOrders() { const d = await aapi('/orders?limit=200'); tableData.value.orders = d.items || []; }
+    async function loadUsers() { const d = await aapi('/users?limit=200'); tableData.value.users = d.items || []; }
+    async function loadRefunds() { const d = await aapi('/refunds?limit=200'); tableData.value.refunds = d.items || []; }
     async function loadGuides() {
-      const d = await aapi('/guides?limit=100');
-      tables.value = {
-        ...tables.value,
-        guides: table(['导游', '城市', '等级', '评分', '带团数', '单价/天', '状态'], d.guides, r =>
-          `<tr><td>${esc(r.name)}</td><td>${esc(r.city)}</td><td>${esc(r.level)}</td>
-           <td style="color:var(--amber)">★ ${r.rating.toFixed(2)}</td><td>${r.services}</td>
-           <td>¥${r.price.toFixed(2)}</td><td><span class="status ${stCls(r.status)}">${r.status === 'active' ? '可预约' : esc(r.status)}</span></td></tr>`),
-        bookings: table(['预约单号', '城市', '服务日期', '天数', '金额', '状态'], d.bookings, r =>
-          `<tr><td>${esc(r.no)}</td><td>${esc(r.city)}</td><td>${esc(r.date)}</td>
-           <td>${r.days} 天</td><td>¥${r.amount.toFixed(2)}</td>
-           <td><span class="status ${stCls(r.status)}">${esc(r.status)}</span></td></tr>`),
-      };
+      const d = await aapi('/guides?limit=200');
+      tableData.value.guides = d.guides || []; tableData.value.bookings = d.bookings || [];
     }
 
     /* ---------- AI 运营 ---------- */
@@ -219,7 +292,7 @@ createApp({
       const c = chart('chart-kb');
       if (c) {
         c.setOption({
-          backgroundColor: 'transparent', tooltip: { trigger: 'item' },
+          backgroundColor: 'transparent', color: PIE_COLORS, tooltip: { trigger: 'item' },
           legend: { bottom: 0, textStyle: { color: '#94a3b8', fontSize: 10 } },
           series: [{ type: 'pie', radius: '62%', center: ['50%', '43%'],
             itemStyle: { borderColor: '#1a2740', borderWidth: 2 },
@@ -231,15 +304,13 @@ createApp({
     }
 
     /* ---------- 启动 ---------- */
-    onMounted(() => {
-      if (sessionStorage.getItem(TOKEN_KEY)) enter();
-    });
+    onMounted(() => { if (sessionStorage.getItem(TOKEN_KEY)) enter(); });
 
     return {
       logged, lgUser, lgPass, lgErr, lgBusy, who,
       navs, current, pageTitle, todayLine,
-      cards, tables, aiMini, aiCaps, aiCities, aiModel,
-      fmtNum, doLogin, doLogout, go,
+      cards, tables, ui, statusOpts, aiMini, aiCaps, aiCities, aiModel,
+      fmtNum, doLogin, doLogout, go, exportCsv,
     };
   },
 }).mount('#app');

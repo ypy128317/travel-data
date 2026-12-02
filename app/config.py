@@ -26,10 +26,32 @@ DASHSCOPE_BASE_URL = os.environ.get(
 ).rstrip("/")
 MODEL_NAME = os.environ.get("MODEL_NAME", "qwen-flash")
 
+# 导游接单平台
+GUIDE_DEMO_PASSWORD = os.environ.get("GUIDE_DEMO_PASSWORD", "123456")
+GUIDE_TOKEN_SECRET = os.environ.get(
+    "GUIDE_TOKEN_SECRET", "yunyou-guide-portal-demo-secret-2026"
+)
+GUIDE_PLATFORM_COMMISSION_RATE = os.environ.get(
+    "GUIDE_PLATFORM_COMMISSION_RATE", "0.15"
+)
+
 # 高德地图 Key + 安全密钥（后端注入，不暴露到前端源码）
 # JS API 2.0 强制要求 securityJsCode，两个都要配置地图才能加载
 AMAP_KEY = os.environ.get("AMAP_KEY", "").strip()
 AMAP_SECURITY_CODE = os.environ.get("AMAP_SECURITY_CODE", "").strip()
+
+# 支付宝沙箱支付（电脑网站支付 alipay.trade.page.pay）
+# 四项配齐后收银台走真实沙箱；未配齐时前端自动回退到 mock 回调
+ALIPAY_ENABLED = os.environ.get("ALIPAY_ENABLED", "0").strip() in {"1", "true", "True"}
+ALIPAY_APPID = os.environ.get("ALIPAY_APPID", "").strip()
+ALIPAY_PRIVATE_KEY = os.environ.get("ALIPAY_PRIVATE_KEY", "").replace("\\n", "\n").strip()
+ALIPAY_PUBLIC_KEY = os.environ.get("ALIPAY_PUBLIC_KEY", "").replace("\\n", "\n").strip()
+ALIPAY_GATEWAY = os.environ.get(
+    "ALIPAY_GATEWAY", "https://openapi-sandbox.dl.alipaydev.com/gateway.do"
+).strip()
+# 公网回调地址：有服务器 IP 就直接填 http://101.37.234.52/api/v1/alipay/notify
+ALIPAY_NOTIFY_URL = os.environ.get("ALIPAY_NOTIFY_URL", "").strip()
+ALIPAY_RETURN_URL = os.environ.get("ALIPAY_RETURN_URL", "").strip()
 
 # 阿里云短信认证服务（PNVS）：个人实名即可开通，免签名/模板审核
 # 四项都配齐才会真实发短信，否则页面继续显示 devCode 供演示

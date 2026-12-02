@@ -12,7 +12,19 @@ from pydantic import BaseModel
 
 from .config import APP_PORT, AMAP_KEY, AMAP_SECURITY_CODE
 from .database import fetch_all, fetch_one
-from .routers import admin, ai, auth, guides, orders, products, refunds, users
+from .routers import (
+    admin,
+    ai,
+    alipay,
+    auth,
+    guide_chat,
+    guide_portal,
+    guides,
+    orders,
+    products,
+    refunds,
+    users,
+)
 
 app = FastAPI(
     title="云游旅行 · AI 旅行规划 API",
@@ -23,9 +35,12 @@ app = FastAPI(
 app.include_router(products.router)
 app.include_router(users.router)
 app.include_router(orders.router)
+app.include_router(alipay.router)
 app.include_router(refunds.router)
 app.include_router(ai.router)
 app.include_router(guides.router)
+app.include_router(guide_portal.router)
+app.include_router(guide_chat.router)
 app.include_router(admin.router)
 app.include_router(auth.router)
 
@@ -67,6 +82,16 @@ def admin_page() -> Response:
 def admin_script() -> Response:
     return _no_cache(FileResponse(STATIC_DIR / "admin.js", media_type="application/javascript"))
 
+
+@app.get("/guide", tags=["meta"], include_in_schema=False)
+def guide_page() -> Response:
+    """导游工作台（导游端），与游客端、运营后台三方隔离。"""
+    return _no_cache(FileResponse(STATIC_DIR / "guide.html"))
+
+
+@app.get("/guide.js", tags=["meta"], include_in_schema=False)
+def guide_script() -> Response:
+    return _no_cache(FileResponse(STATIC_DIR / "guide.js", media_type="application/javascript"))
 
 
 @app.get("/map", tags=["meta"], include_in_schema=False, response_class=HTMLResponse)

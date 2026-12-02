@@ -8,100 +8,141 @@
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.0/dist/echarts.min.js"></script>
 <style>
   :root{
-    --bg:#0f172a;--side:#111c34;--panel:#1a2740;--panel2:#1f2f4d;--line:#2a3a5c;
-    --text:#e2e8f0;--muted:#94a3b8;--primary:#6366f1;--accent:#22d3ee;
+    --bg:#0b1224;--side:#0e1830;--panel:#151f3a;--panel2:#1b2745;--line:#26345a;
+    --text:#e8eefc;--muted:#93a3c4;--primary:#6366f1;--accent:#22d3ee;
     --green:#34d399;--red:#f87171;--amber:#fbbf24;
   }
   *{box-sizing:border-box;margin:0;padding:0}
   [v-cloak]{display:none}
-  body{font-family:'Microsoft YaHei','PingFang SC',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh}
+  body{font-family:'Microsoft YaHei','PingFang SC',system-ui,sans-serif;background:var(--bg);color:var(--text);min-height:100vh;
+    background-image:radial-gradient(circle at 12% 8%,#1e3a8a2e,transparent 32%),radial-gradient(circle at 88% 92%,#6366f11f,transparent 32%);background-attachment:fixed}
   a{color:inherit;text-decoration:none}
+  ::-webkit-scrollbar{width:9px;height:9px}::-webkit-scrollbar-thumb{background:#33436e;border-radius:8px}::-webkit-scrollbar-track{background:transparent}
 
   /* 登录页 */
   #login{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;
     background:radial-gradient(circle at 30% 20%,#1e3a8a55,transparent 50%),radial-gradient(circle at 80% 80%,#6366f133,transparent 50%),var(--bg);z-index:100}
-  .login-box{width:380px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:38px;
-    box-shadow:0 25px 60px -20px #000a}
-  .login-logo{font-size:34px;text-align:center;margin-bottom:8px}
-  .login-title{text-align:center;font-size:21px;font-weight:700;letter-spacing:1px}
-  .login-sub{text-align:center;color:var(--muted);font-size:12px;margin:8px 0 26px}
-  .login-box label{display:block;font-size:12px;color:var(--muted);margin:14px 0 6px}
-  .login-box input{width:100%;padding:12px 14px;background:var(--bg);border:1px solid var(--line);border-radius:9px;
+  .login-box{width:392px;background:linear-gradient(160deg,#1a2740,#141d36);border:1px solid var(--line);border-radius:20px;padding:40px;
+    box-shadow:0 30px 80px -24px #000c,0 0 0 1px #ffffff08 inset}
+  .login-logo{width:62px;height:62px;margin:0 auto 14px;display:flex;align-items:center;justify-content:center;font-size:32px;
+    background:linear-gradient(135deg,#6366f1,#8b5cf6);border-radius:18px;box-shadow:0 10px 30px -8px #6366f180}
+  .login-title{text-align:center;font-size:22px;font-weight:800;letter-spacing:.5px}
+  .login-sub{text-align:center;color:var(--muted);font-size:11px;letter-spacing:2px;margin:8px 0 28px}
+  .login-box label{display:block;font-size:12px;color:var(--muted);margin:15px 0 7px}
+  .login-box input{width:100%;padding:13px 15px;background:#0d1428;border:1px solid var(--line);border-radius:10px;
     color:var(--text);font-size:14px;outline:none;transition:.2s}
-  .login-box input:focus{border-color:var(--primary);box-shadow:0 0 0 3px #6366f133}
-  .login-btn{width:100%;margin-top:24px;padding:13px;background:linear-gradient(135deg,#6366f1,#8b5cf6);border:0;
-    border-radius:9px;color:#fff;font-size:15px;font-weight:600;cursor:pointer;transition:.2s}
+  .login-box input:focus{border-color:var(--primary);box-shadow:0 0 0 3px #6366f12e}
+  .login-btn{width:100%;margin-top:26px;padding:14px;background:linear-gradient(135deg,#6366f1,#8b5cf6);border:0;
+    border-radius:10px;color:#fff;font-size:15px;font-weight:700;letter-spacing:2px;cursor:pointer;transition:.2s;
+    box-shadow:0 10px 24px -10px #6366f1}
   .login-btn:hover{filter:brightness(1.12);transform:translateY(-1px)}
   .login-btn:disabled{opacity:.6;cursor:not-allowed;transform:none}
-  .login-tip{margin-top:16px;text-align:center;color:var(--muted);font-size:11px;line-height:1.7}
+  .login-tip{margin-top:18px;text-align:center;color:var(--muted);font-size:11px;line-height:1.8}
+  .login-tip b{color:var(--accent);font-weight:600}
   .login-err{margin-top:12px;text-align:center;color:var(--red);font-size:13px;min-height:18px}
 
   /* 主框架 */
   #shell{display:flex;min-height:100vh}
-  .side{position:fixed;left:0;top:0;bottom:0;width:228px;background:var(--side);border-right:1px solid var(--line);
+  .side{position:fixed;left:0;top:0;bottom:0;width:232px;background:linear-gradient(180deg,#0e1830,#0b1328);border-right:1px solid var(--line);
     display:flex;flex-direction:column;z-index:10}
   .brand{padding:22px 20px;border-bottom:1px solid var(--line)}
-  .brand h1{font-size:17px;font-weight:700;letter-spacing:.5px}
-  .brand p{font-size:11px;color:var(--muted);margin-top:4px}
+  .brand h1{font-size:16px;font-weight:800;letter-spacing:.5px;display:flex;align-items:center;gap:9px}
+  .brand h1 .lg{width:32px;height:32px;display:inline-flex;align-items:center;justify-content:center;
+    background:linear-gradient(135deg,#6366f1,#8b5cf6);border-radius:9px;font-size:17px}
+  .brand p{font-size:10.5px;color:var(--muted);margin-top:7px;letter-spacing:.5px}
   .nav{padding:14px 12px;flex:1;overflow-y:auto}
-  .nav a{display:flex;align-items:center;gap:11px;padding:11px 13px;border-radius:9px;color:var(--muted);
-    font-size:13.5px;margin-bottom:4px;cursor:pointer;transition:.15s}
-  .nav a:hover{background:#ffffff08;color:var(--text)}
-  .nav a.active{background:linear-gradient(135deg,#6366f133,#8b5cf622);color:#c7d2fe;font-weight:600;
+  .nav a{display:flex;align-items:center;gap:11px;padding:11px 13px;border-radius:10px;color:var(--muted);
+    font-size:13.5px;margin-bottom:4px;cursor:pointer;transition:.16s;position:relative}
+  .nav a:hover{background:#ffffff0a;color:var(--text)}
+  .nav a.active{background:linear-gradient(135deg,#6366f135,#8b5cf624);color:#dbe4ff;font-weight:600;
     box-shadow:inset 3px 0 0 var(--primary)}
   .nav a .ic{font-size:16px;width:20px;text-align:center}
   .nav a.sep{margin-top:14px;border-top:1px solid var(--line);padding-top:16px}
   .side-foot{padding:14px 20px;border-top:1px solid var(--line);font-size:11px;color:var(--muted)}
-  .side-foot button{background:none;border:1px solid var(--line);color:var(--muted);padding:6px 12px;
-    border-radius:7px;cursor:pointer;font-size:11px;width:100%}
+  .side-foot button{background:none;border:1px solid var(--line);color:var(--muted);padding:7px 12px;
+    border-radius:8px;cursor:pointer;font-size:11px;width:100%;margin-top:10px;transition:.16s}
   .side-foot button:hover{border-color:var(--red);color:var(--red)}
 
-  .main{margin-left:228px;flex:1;padding:0 0 40px;min-width:0}
+  .main{margin-left:232px;flex:1;padding:0 0 40px;min-width:0}
   .topbar{height:66px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;
-    padding:0 30px;background:#0f172aaa;backdrop-filter:blur(8px);position:sticky;top:0;z-index:5}
-  .topbar h2{font-size:18px;font-weight:600}
-  .topbar .who{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:10px}
-  .badge{background:#22d3ee22;color:var(--accent);padding:3px 10px;border-radius:20px;font-size:11px}
+    padding:0 30px;background:#0b1224cc;backdrop-filter:blur(10px);position:sticky;top:0;z-index:5}
+  .topbar h2{font-size:18px;font-weight:700}
+  .topbar .who{font-size:12px;color:var(--muted);display:flex;align-items:center;gap:14px}
+  .badge{background:#22d3ee1c;color:var(--accent);padding:5px 11px;border-radius:20px;font-size:11px;border:1px solid #22d3ee33}
+  .badge .dot{display:inline-block;width:6px;height:6px;background:var(--green);border-radius:50%;margin-right:6px;
+    box-shadow:0 0 8px var(--green);animation:pulse 2s infinite}
+  @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
   .content{padding:26px 30px}
 
   /* 模块 */
-  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:22px}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px 20px;transition:.2s}
-  .card:hover{border-color:#3b4d75;transform:translateY(-2px)}
+  .cards{display:grid;grid-template-columns:repeat(4,1fr);gap:16px;margin-bottom:20px}
+  .card{position:relative;overflow:hidden;background:linear-gradient(150deg,var(--panel),#131c34);border:1px solid var(--line);
+    border-radius:14px;padding:19px 20px;transition:.22s}
+  .card::before{content:'';position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--primary)}
+  .card:hover{border-color:#3b4d75;transform:translateY(-3px);box-shadow:0 14px 30px -14px #0009}
+  .card.tone-green::before{background:var(--green)}.card.tone-purple::before{background:#a78bfa}
+  .card.tone-orange::before{background:var(--amber)}.card.tone-teal::before{background:var(--accent)}
+  .card.tone-red::before{background:var(--red)}.card.tone-indigo::before{background:#818cf8}.card.tone-pink::before{background:#f472b6}
   .kpi{display:flex;align-items:center;justify-content:space-between}
-  .kpi .ic{font-size:26px}
-  .kpi .label{font-size:12px;color:var(--muted);margin-bottom:7px}
-  .kpi .val{font-size:25px;font-weight:700;letter-spacing:.5px}
-  .kpi .val small{font-size:12px;color:var(--muted);font-weight:400;margin-left:3px}
+  .kpi .ic{font-size:25px;width:50px;height:50px;display:flex;align-items:center;justify-content:center;
+    background:#ffffff0a;border:1px solid #ffffff0d;border-radius:13px}
+  .kpi .label{font-size:12px;color:var(--muted);margin-bottom:8px}
+  .kpi .val{font-size:26px;font-weight:800;letter-spacing:.5px;line-height:1}
+  .kpi .val small{font-size:12px;color:var(--muted);font-weight:400;margin-left:4px}
   .tone-blue .val{color:#93c5fd}.tone-green .val{color:var(--green)}.tone-purple .val{color:#c4b5fd}
   .tone-orange .val{color:var(--amber)}.tone-teal .val{color:var(--accent)}.tone-red .val{color:var(--red)}
   .tone-indigo .val{color:#a5b4fc}.tone-pink .val{color:#f9a8d4}
 
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px;margin-bottom:18px}
-  .panel{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:18px 20px}
-  .panel h3{font-size:14px;font-weight:600;margin-bottom:4px;display:flex;align-items:center;gap:8px}
-  .panel .desc{font-size:11px;color:var(--muted);margin-bottom:12px}
+  .panel{background:linear-gradient(150deg,var(--panel),#131c34);border:1px solid var(--line);border-radius:14px;padding:18px 20px;margin-bottom:18px}
+  .panel h3{font-size:14px;font-weight:700;margin-bottom:5px;display:flex;align-items:center;gap:8px}
+  .panel h3::before{content:'';width:3px;height:15px;background:linear-gradient(#6366f1,#22d3ee);border-radius:2px}
+  .panel .desc{font-size:11px;color:var(--muted);margin-bottom:12px;padding-left:11px}
   .chart{width:100%;height:300px}
   .chart-lg{height:320px}
 
-  .table-wrap{overflow-x:auto}
+  /* 表格工具栏 */
+  .toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:2px 0 14px}
+  .toolbar .search{position:relative;flex:1;min-width:180px}
+  .toolbar .search input{width:100%;padding:9px 12px 9px 34px;background:#0d1428;border:1px solid var(--line);
+    border-radius:9px;color:var(--text);font-size:12.5px;outline:none;transition:.2s}
+  .toolbar .search input:focus{border-color:var(--primary);box-shadow:0 0 0 3px #6366f122}
+  .toolbar .search::before{content:'🔍';position:absolute;left:11px;top:50%;transform:translateY(-50%);font-size:12px;opacity:.7}
+  .toolbar select{padding:9px 12px;background:#0d1428;border:1px solid var(--line);border-radius:9px;
+    color:var(--text);font-size:12.5px;outline:none;cursor:pointer}
+  .toolbar select:focus{border-color:var(--primary)}
+  .btn-exp{padding:9px 15px;background:linear-gradient(135deg,#6366f1,#8b5cf6);border:0;border-radius:9px;
+    color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;transition:.18s;white-space:nowrap}
+  .btn-exp:hover{filter:brightness(1.12);transform:translateY(-1px)}
+
+  .table-wrap{overflow-x:auto;border:1px solid #ffffff0a;border-radius:10px}
   table{width:100%;border-collapse:collapse;font-size:12.5px}
-  th{text-align:left;padding:11px 12px;color:var(--muted);font-weight:500;border-bottom:1px solid var(--line);white-space:nowrap}
-  td{padding:11px 12px;border-bottom:1px solid #ffffff08;white-space:nowrap}
-  tr:hover td{background:#ffffff05}
-  .status{display:inline-block;padding:3px 9px;border-radius:20px;font-size:11px}
-  .st-paid,.st-success,.st-confirmed,.st-finished,.st-active,.st-normal{background:#34d39922;color:var(--green)}
-  .st-pending,.st-pending_payment,.st-in_progress{background:#fbbf2422;color:var(--amber)}
-  .st-cancelled,.st-rejected,.st-inactive{background:#f8717122;color:var(--red)}
-  .st-vip,.st-gold{background:#818cf822;color:#a5b4fc}
+  th{text-align:left;padding:11px 13px;color:#b6c4e4;font-weight:600;background:#ffffff06;border-bottom:1px solid var(--line);white-space:nowrap}
+  td{padding:11px 13px;border-bottom:1px solid #ffffff08;white-space:nowrap}
+  tbody tr:nth-child(even) td{background:#ffffff04}
+  tbody tr:hover td{background:#6366f112}
+  tbody tr:last-child td{border-bottom:0}
+  .bdg{display:inline-block;padding:3px 10px;border-radius:20px;font-size:11px;background:#ffffff12;color:#cbd5f5}
+  .bd-paid,.bd-success,.bd-confirmed,.bd-finished,.bd-active,.bd-normal,.bd-可预约{background:#34d39922;color:var(--green)}
+  .bd-pending,.bd-pending_payment,.bd-in_progress,.bd-待导游确认,.bd-待处理{background:#fbbf2422;color:var(--amber)}
+  .bd-cancelled,.bd-rejected,.bd-inactive,.bd-已取消{background:#f8717122;color:var(--red)}
+  .bd-vip,.bd-gold,.bd-金卡会员{background:#818cf822;color:#a5b4fc}
+  .bd-已确认{background:#60a5fa22;color:#93c5fd}.bd-已完成{background:#34d39922;color:var(--green)}
+  .star{color:var(--amber);font-weight:600}.mono{font-family:ui-monospace,Consolas,monospace;color:#93c5fd}
+  .tfoot{display:flex;align-items:center;justify-content:space-between;margin-top:13px;font-size:11.5px;color:var(--muted)}
+  .tfoot b{color:var(--text)}.pager{display:flex;gap:5px}
+  .pager button{min-width:28px;height:28px;padding:0 8px;background:#0d1428;border:1px solid var(--line);
+    color:var(--muted);border-radius:7px;font-size:12px;cursor:pointer;transition:.15s}
+  .pager button:hover{border-color:var(--primary);color:var(--text)}
+  .pager button.on{background:linear-gradient(135deg,#6366f1,#8b5cf6);border-color:transparent;color:#fff;font-weight:600}
   .empty{padding:40px;text-align:center;color:var(--muted)}
 
   .cap-grid{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
   .cap{background:#6366f11a;border:1px solid #6366f144;color:#c7d2fe;padding:8px 14px;border-radius:9px;font-size:12.5px}
   .mini-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin:14px 0}
-  .mini{background:var(--panel2);border-radius:10px;padding:14px;text-align:center}
-  .mini .n{font-size:22px;font-weight:700;color:var(--accent)}
-  .mini .l{font-size:11px;color:var(--muted);margin-top:5px}
+  .mini{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:15px;text-align:center}
+  .mini .n{font-size:22px;font-weight:800;color:var(--accent)}
+  .mini .l{font-size:11px;color:var(--muted);margin-top:6px}
   .loading{text-align:center;color:var(--muted);padding:30px;font-size:13px}
   @media(max-width:1100px){.cards{grid-template-columns:repeat(2,1fr)}.grid2{grid-template-columns:1fr}.mini-stats{grid-template-columns:repeat(2,1fr)}}
 </style>
@@ -121,21 +162,21 @@
       <input v-model="lgPass" type="password" @keydown.enter="doLogin" autocomplete="current-password">
       <button class="login-btn" :disabled="lgBusy" @click="doLogin">{{ lgBusy ? '登录中…' : '登 录' }}</button>
       <div class="login-err">{{ lgErr }}</div>
-      <div class="login-tip">演示账号：admin / 123456<br>本页面仅供项目运营人员查看平台数据</div>
+      <div class="login-tip">演示账号：<b>admin / 123456</b><br>本页面仅供项目运营人员查看平台数据</div>
     </div>
   </div>
 
   <!-- ============ 主体 ============ -->
   <div id="shell" v-else>
     <aside class="side">
-      <div class="brand"><h1>🧳 云游旅行</h1><p>运营管理后台 v1.0</p></div>
+      <div class="brand"><h1><span class="lg">🧳</span>云游旅行</h1><p>运营管理后台 · v1.1</p></div>
       <nav class="nav">
         <a v-for="n in navs" :key="n.m" :class="{active:current===n.m,sep:n.sep}" @click="go(n.m)">
           <span class="ic">{{ n.ic }}</span>{{ n.t }}
         </a>
       </nav>
       <div class="side-foot">
-        <div style="margin-bottom:10px">登录身份：<span style="color:#c7d2fe">{{ who }}</span></div>
+        <div>登录身份：<span style="color:#c7d2fe">{{ who }}</span></div>
         <button @click="doLogout">退出登录</button>
       </div>
     </aside>
@@ -143,7 +184,7 @@
     <div class="main">
       <div class="topbar">
         <h2>{{ pageTitle }}</h2>
-        <div class="who"><span class="badge">● 系统运行中</span><span>{{ todayLine }}</span></div>
+        <div class="who"><span class="badge"><span class="dot"></span>系统运行中</span><span>{{ todayLine }}</span></div>
       </div>
       <div class="content">
 
@@ -157,42 +198,72 @@
             </div>
           </div>
           <div class="grid2">
-            <div class="panel"><h3>📈 订单趋势</h3><div class="desc">最近 14 天订单量与营收变化</div><div id="chart-trend" class="chart chart-lg"></div></div>
-            <div class="panel"><h3>🥧 订单类型分布</h3><div class="desc">各品类订单占比</div><div id="chart-type" class="chart chart-lg"></div></div>
+            <div class="panel"><h3>订单趋势</h3><div class="desc">最近 14 天订单量与营收变化</div><div id="chart-trend" class="chart chart-lg"></div></div>
+            <div class="panel"><h3>订单类型分布</h3><div class="desc">各品类订单占比</div><div id="chart-type" class="chart chart-lg"></div></div>
           </div>
-          <div class="panel"><h3>📊 订单状态分布</h3><div class="desc">全部订单当前状态构成</div><div id="chart-status" class="chart" style="height:240px"></div></div>
+          <div class="panel"><h3>订单状态分布</h3><div class="desc">全部订单当前状态构成</div><div id="chart-status" class="chart" style="height:240px"></div></div>
         </section>
 
         <!-- 订单管理 -->
         <section v-show="current==='orders'">
-          <div class="panel"><h3>📋 订单明细</h3><div class="desc">平台最近订单，按创建时间倒序（最多 100 条）</div>
-            <div class="table-wrap" v-html="tables.orders"></div></div>
+          <div class="panel"><h3>订单明细</h3><div class="desc">平台订单，按创建时间倒序 · 支持搜索 / 状态筛选 / 分页 / 导出</div>
+            <div class="toolbar">
+              <div class="search"><input v-model="ui.orders.kw" @input="ui.orders.page=1" placeholder="搜索订单号 / 用户 / 类型…"></div>
+              <select v-model="ui.orders.status" @change="ui.orders.page=1"><option value="">全部状态</option>
+                <option v-for="s in statusOpts.orders" :key="s" :value="s">{{ s }}</option></select>
+              <button class="btn-exp" @click="exportCsv('orders')">⬇ 导出 CSV</button>
+            </div>
+            <div v-html="tables.orders"></div></div>
         </section>
 
         <!-- 用户与会员 -->
         <section v-show="current==='users'">
-          <div class="panel"><h3>👥 用户与会员</h3><div class="desc">注册用户及会员等级、积分余额</div>
-            <div class="table-wrap" v-html="tables.users"></div></div>
+          <div class="panel"><h3>用户与会员</h3><div class="desc">注册用户及会员等级、积分余额</div>
+            <div class="toolbar">
+              <div class="search"><input v-model="ui.users.kw" @input="ui.users.page=1" placeholder="搜索昵称 / 手机号 / ID…"></div>
+              <select v-model="ui.users.status" @change="ui.users.page=1"><option value="">全部状态</option>
+                <option v-for="s in statusOpts.users" :key="s" :value="s">{{ s }}</option></select>
+              <button class="btn-exp" @click="exportCsv('users')">⬇ 导出 CSV</button>
+            </div>
+            <div v-html="tables.users"></div></div>
         </section>
 
         <!-- 退款管理 -->
         <section v-show="current==='refunds'">
-          <div class="panel"><h3>💰 退款申请</h3><div class="desc">售后退款申请与处理状态</div>
-            <div class="table-wrap" v-html="tables.refunds"></div></div>
+          <div class="panel"><h3>退款申请</h3><div class="desc">售后退款申请与处理状态</div>
+            <div class="toolbar">
+              <div class="search"><input v-model="ui.refunds.kw" @input="ui.refunds.page=1" placeholder="搜索退款单号…"></div>
+              <select v-model="ui.refunds.status" @change="ui.refunds.page=1"><option value="">全部状态</option>
+                <option v-for="s in statusOpts.refunds" :key="s" :value="s">{{ s }}</option></select>
+              <button class="btn-exp" @click="exportCsv('refunds')">⬇ 导出 CSV</button>
+            </div>
+            <div v-html="tables.refunds"></div></div>
         </section>
 
         <!-- 导游管理 -->
         <section v-show="current==='guides'">
-          <div class="panel" style="margin-bottom:18px"><h3>🧭 导游档案</h3><div class="desc">按评分排序的在岗导游</div>
-            <div class="table-wrap" v-html="tables.guides"></div></div>
-          <div class="panel"><h3>📅 导游预约记录</h3><div class="desc">真人导游预约单</div>
-            <div class="table-wrap" v-html="tables.bookings"></div></div>
+          <div class="panel"><h3>导游档案</h3><div class="desc">按评分排序的在岗导游</div>
+            <div class="toolbar">
+              <div class="search"><input v-model="ui.guides.kw" @input="ui.guides.page=1" placeholder="搜索导游 / 城市 / 等级…"></div>
+              <select v-model="ui.guides.status" @change="ui.guides.page=1"><option value="">全部状态</option>
+                <option v-for="s in statusOpts.guides" :key="s" :value="s">{{ s }}</option></select>
+              <button class="btn-exp" @click="exportCsv('guides')">⬇ 导出 CSV</button>
+            </div>
+            <div v-html="tables.guides"></div></div>
+          <div class="panel"><h3>导游预约记录</h3><div class="desc">真人导游预约单 · 与游客端状态联动</div>
+            <div class="toolbar">
+              <div class="search"><input v-model="ui.bookings.kw" @input="ui.bookings.page=1" placeholder="搜索预约单号 / 城市…"></div>
+              <select v-model="ui.bookings.status" @change="ui.bookings.page=1"><option value="">全部状态</option>
+                <option v-for="s in statusOpts.bookings" :key="s" :value="s">{{ s }}</option></select>
+              <button class="btn-exp" @click="exportCsv('bookings')">⬇ 导出 CSV</button>
+            </div>
+            <div v-html="tables.bookings"></div></div>
         </section>
 
         <!-- AI 运营数据 -->
         <section v-show="current==='ai'">
-          <div class="panel" style="margin-bottom:18px">
-            <h3>🤖 AI 能力概览</h3><div class="desc">模型、知识库与产品化能力</div>
+          <div class="panel">
+            <h3>AI 能力概览</h3><div class="desc">模型、知识库与产品化能力</div>
             <div class="mini-stats">
               <div v-for="m in aiMini" :key="m.l" class="mini"><div class="n">{{ m.n }}</div><div class="l">{{ m.l }}</div></div>
             </div>
@@ -200,10 +271,10 @@
             <div class="cap-grid"><span v-for="c in aiCaps" :key="c" class="cap">✓ {{ c }}</span></div>
           </div>
           <div class="grid2">
-            <div class="panel"><h3>📚 知识库覆盖城市</h3><div class="desc">已沉淀旅游攻略的目的地</div>
+            <div class="panel"><h3>知识库覆盖城市</h3><div class="desc">已沉淀旅游攻略的目的地</div>
               <div class="cap-grid"><span v-for="c in aiCities" :key="c" class="cap">📍 {{ c }}</span>
                 <span v-if="!aiCities.length" style="color:var(--muted);font-size:12px">暂无</span></div></div>
-            <div class="panel"><h3>🗂️ 知识库内容类型</h3><div class="desc">攻略文档分片构成</div><div id="chart-kb" class="chart" style="height:260px"></div></div>
+            <div class="panel"><h3>知识库内容类型</h3><div class="desc">攻略文档分片构成</div><div id="chart-kb" class="chart" style="height:260px"></div></div>
           </div>
         </section>
 
@@ -212,6 +283,6 @@
   </div>
 </div>
 
-<script src="/admin.js"></script>
+<script src="/admin.js?v=20261201a"></script>
 </body>
 </html>

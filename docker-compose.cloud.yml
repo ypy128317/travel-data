@@ -84,6 +84,14 @@ services:
       MODEL_NAME: "${MODEL_NAME:-qwen-flash}"
       AMAP_KEY: "${AMAP_KEY:-}"
       AMAP_SECURITY_CODE: "${AMAP_SECURITY_CODE:-}"
+      # 支付宝沙箱支付（ .env 中配置，未配置则前端自动回退演示支付）
+      ALIPAY_ENABLED: "${ALIPAY_ENABLED:-0}"
+      ALIPAY_APPID: "${ALIPAY_APPID:-}"
+      ALIPAY_GATEWAY: "${ALIPAY_GATEWAY:-https://openapi-sandbox.dl.alipaydev.com/gateway.do}"
+      ALIPAY_NOTIFY_URL: "${ALIPAY_NOTIFY_URL:-}"
+      ALIPAY_RETURN_URL: "${ALIPAY_RETURN_URL:-}"
+      ALIPAY_PRIVATE_KEY: "${ALIPAY_PRIVATE_KEY:-}"
+      ALIPAY_PUBLIC_KEY: "${ALIPAY_PUBLIC_KEY:-}"
       TZ: Asia/Shanghai
     ports:
       - "80:8000"

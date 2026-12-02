@@ -373,6 +373,10 @@
   .status-pill{font-size:10.5px;padding:3px 9px;border-radius:999px;font-weight:600;white-space:nowrap}
   .status-pill.pending{background:#fef3c7;color:#b45309}.status-pill.confirmed{background:#dbeafe;color:#1d4ed8}
   .status-pill.completed{background:#dcfce7;color:#15803d}.status-pill.cancelled{background:#f1f5f9;color:#64748b}
+  .bk-flow{display:flex;align-items:center;gap:5px;margin-top:8px;flex-wrap:wrap}
+  .bk-step{font-size:10px;padding:2px 8px;border-radius:999px;background:#f1f5f9;color:#94a3b8;font-weight:600}
+  .bk-step.done{background:#dbeafe;color:#1d4ed8}.bk-step.cur{background:#fef3c7;color:#b45309;box-shadow:0 0 0 1px #fcd34d}
+  .bk-step.cancelled{background:#f1f5f9;color:#64748b}.bk-arrow{color:#cbd5e1;font-size:11px}
   .modal-mask{position:fixed;inset:0;background:rgba(15,23,42,.5);z-index:190;opacity:0;pointer-events:none;transition:.22s;display:grid;place-items:center;padding:20px}
   .modal-mask.show{opacity:1;pointer-events:auto}
   .modal{background:#fff;border-radius:18px;width:min(520px,96vw);max-height:90vh;overflow:auto;box-shadow:0 30px 70px -20px rgba(0,0,0,.5);transform:translateY(14px) scale(.98);transition:.24s}
@@ -380,6 +384,21 @@
   .modal-hd{padding:20px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:12px}
   .modal-hd h3{margin:0;font-size:17px}.modal-hd .gx{margin-left:auto;font-size:24px;border:0;background:none;cursor:pointer;color:var(--muted);line-height:1}
   .modal-body{padding:20px 24px}.modal-foot{padding:16px 24px;border-top:1px solid var(--line);display:flex;gap:10px;justify-content:flex-end}
+  .chat-modal{width:min(560px,96vw);height:min(680px,88vh);display:flex;flex-direction:column}
+  .chat-modal .modal-hd{flex:none}
+  .chat-log{flex:1;overflow-y:auto;padding:18px 20px;background:#f8faff;display:flex;flex-direction:column;gap:10px}
+  .chat-empty{text-align:center;color:var(--muted);font-size:12px;margin:auto;line-height:1.8}
+  .chat-msg{max-width:78%;display:flex;flex-direction:column;gap:4px;align-self:flex-start}
+  .chat-msg.mine{align-self:flex-end;align-items:flex-end}
+  .chat-msg .bubble{padding:10px 13px;border-radius:13px 13px 13px 4px;background:#fff;border:1px solid #e2e8f0;color:#1e293b;font-size:13px;line-height:1.65;white-space:pre-wrap;word-break:break-word}
+  .chat-msg.mine .bubble{background:#4f46e5;border-color:#4f46e5;color:#fff;border-radius:13px 13px 4px 13px}
+  .chat-msg .who{font-size:10px;color:var(--muted)}
+  .chat-msg.system{align-self:center;max-width:90%;align-items:center}
+  .chat-msg.system .bubble{background:#eef2ff;border-color:#e0e7ff;color:#64748b;border-radius:999px;padding:6px 12px;font-size:10.5px}
+  .chat-compose{flex:none;padding:12px 16px;border-top:1px solid var(--line);display:flex;gap:9px;align-items:flex-end;background:#fff}
+  .chat-compose textarea{flex:1;resize:none;height:44px;padding:11px 12px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:13px;outline:none}
+  .chat-compose textarea:focus{border-color:#818cf8;box-shadow:0 0 0 3px #eef2ff}
+  .chat-readonly{padding:12px 16px;text-align:center;color:var(--muted);font-size:11px;background:#f8fafc;border-top:1px solid var(--line)}
 </style>
 </head>
 <body>
@@ -703,6 +722,18 @@
     </div>
   </div>
 </div>
+<!-- 导游订单聊天 -->
+<div class="modal-mask" id="guide-chat-mask" onclick="if(event.target===this)closeGuideChat()">
+  <div class="modal chat-modal">
+    <div class="modal-hd"><span style="font-size:21px">💬</span><h3 id="guide-chat-title">与导游沟通</h3><button class="gx" onclick="closeGuideChat()">×</button></div>
+    <div class="chat-log" id="guide-chat-log"><div class="chat-empty">正在加载聊天记录…</div></div>
+    <div class="chat-compose" id="guide-chat-compose">
+      <textarea id="guide-chat-input" maxlength="1000" placeholder="沟通集合地点、行程调整等，Enter 发送" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();sendGuideChat();}"></textarea>
+      <button class="btn sm" id="guide-chat-send" onclick="sendGuideChat()">发送</button>
+    </div>
+    <div class="chat-readonly" id="guide-chat-readonly" style="display:none">服务已结束，聊天记录仅供查看</div>
+  </div>
+</div>
 <!-- ========== 登录 / 注册弹窗 ========== -->
 <div class="auth-overlay" id="auth-overlay" onclick="if(event.target===this)closeAuth()">
   <div class="auth-modal">
@@ -724,6 +755,6 @@
     </div>
   </div>
 </div>
-<script src="/app.js?v=20261130gaides"></script>
+<script src="/app.js?v=20261202alipay"></script>
 </body>
 </html>

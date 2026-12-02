@@ -33,3 +33,11 @@ test_tunnel.log
 # 只忽略仓库根目录的 static（Docker 挂载卷，由 deploy.yml 同步覆盖）。
 # 注意：必须带前导斜杠，否则会把源码目录 app/static 一起忽略掉。
 /static/
+# 支付宝沙箱临时密钥（不提交）
+.alipay_tmp_private.pem
+
+.alipay_tmp_public.pem
+
+alipay_env.txt
+
+verify_sign_in_container.py

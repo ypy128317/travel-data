@@ -418,6 +418,27 @@ async function api(path, {method='GET', params={}, body, headers={}, timeout=450
   }
 }
 
+/* ==================== 支付宝沙箱支付 ==================== */
+let ALIPAY_CFG=null;
+async function getAlipayConfig(){
+  if(ALIPAY_CFG!==null)return ALIPAY_CFG;
+  const r=await api('/api/v1/alipay/config');
+  ALIPAY_CFG=(r.ok&&r.data.enabled)?r.data:{enabled:false};
+  return ALIPAY_CFG;
+}
+// 生成支付宝收银台链接并跳转；返回 false 表示沙箱不可用（调用方回退 mock）
+async function tryAlipayCheckout(orderId){
+  const cfg=await getAlipayConfig();
+  if(!cfg.enabled)return false;
+  const r=await api(`/api/v1/alipay/orders/${orderId}/pay`,{
+    method:'POST',body:{paymentMethodCode:'alipay',subject:'云游旅行订单 #'+orderId}
+  });
+  if(!r.ok||!r.data.payUrl){toast('支付宝支付发起失败：'+((r.data&&r.data.detail)||'未知错误'));return true;}
+  toast('正在打开支付宝沙箱收银台，请用沙箱买家账号付款');
+  window.open(r.data.payUrl,'_blank','noopener');
+  return true;
+}
+
 /* ==================== 商品搜索 ==================== */
 const TYPES = {
   flight:{api:'/api/v1/flights/search', suggestType:'flight',
@@ -667,6 +688,13 @@ async function startPay(){
   if(!requireLogin('发起支付'))return;
   const method=document.getElementById('t-paymethod').value, client=document.getElementById('t-client').value;
   const box=document.getElementById('t-resp'); box.innerHTML='<div class="loading"><span class="spin"></span>处理中...</div>';
+  // 支付宝且沙箱已配置 → 走真实收银台（支付成功由支付宝服务器异步通知入账）
+  if(method==='alipay'&&await getAlipayConfig().then(c=>c.enabled)){
+    const r=await api(`/api/v1/orders/${trade.orderId}/pay`,{method:'POST',body:{paymentMethodCode:method,clientType:client}});
+    if(r.ok){trade.paymentNo=r.data.paymentNo;trade.amount=r.data.amount;trade.payMethod=method;setCtx({paymentNo:trade.paymentNo,amount:trade.amount,payMethod:method});}
+    const opened=await tryAlipayCheckout(trade.orderId);
+    if(opened){box.innerHTML='<div class="note" style="color:#1a7f37">已打开支付宝沙箱收银台。付款完成后订单自动生效，可回到此页面点"查询订单详情"确认。</div>';return;}
+  }
   const r=await api(`/api/v1/orders/${trade.orderId}/pay`,{method:'POST',body:{paymentMethodCode:method,clientType:client},headers:{'X-User-Id':trade.user}});
   tradeResp(box,r);
   if(r.ok){
@@ -1702,6 +1730,10 @@ function switchPanel(p){
 }
 /* ==================== 真人导游对接 ==================== */
 let GUIDE_LIST=[];
+let GUIDE_CHAT_UNREAD={};
+let GUIDE_CHAT_TIMER=null;
+let GUIDE_CHAT_BOOKING=null;
+let GUIDE_CHAT_BUSY=false;
 const GUIDE_COLORS=['#f59e0b','#6366f1','#0ea5e9','#10b981','#ec4899','#8b5cf6','#ef4444','#14b8a6'];
 function guideAvatar(name,idx){
   const ch=String(name||'导').slice(0,1);
@@ -1787,6 +1819,12 @@ function openBookingModal(guideId){
       <div class="field"><label>服务日期</label><input id="bk-date" type="date" value="${daysFromNow(6)}"></div>
       <div class="field"><label>服务天数</label><input id="bk-days" type="number" value="1" min="1" max="15" onchange="calcBookingTotal()"></div>
       <div class="field"><label>出行人数</label><input id="bk-people" type="number" value="2" min="1" max="30"></div>
+      <div class="field"><label>接单方式</label>
+        <select id="bk-mode" style="width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:9px">
+          <option value="direct">指定 TA 接单</option>
+          <option value="platform">平台多导游派单</option>
+        </select>
+      </div>
       <div class="field"><label>联系人</label><input id="bk-name" placeholder="您的称呼"></div>
       <div class="field"><label>联系电话</label><input id="bk-phone" placeholder="方便导游联系"></div>
     </div>
@@ -1807,6 +1845,7 @@ async function submitBooking(){
   if(!BOOKING_GUIDE){toast('导游信息丢失，请重新选择');return}
   const body={
     guideId:BOOKING_GUIDE.guideId,
+    allocationMode:document.getElementById('bk-mode')?.value||'direct',
     serviceDate:document.getElementById('bk-date').value,
     days:+document.getElementById('bk-days').value||1,
     peopleCount:+document.getElementById('bk-people').value||1,
@@ -1822,26 +1861,132 @@ async function submitBooking(){
   if(!r.ok){toast('预约失败：'+(r.data.detail||r.data.message||'未知错误'));return}
   setCtx({bookingId:r.data.bookingId,guideId:BOOKING_GUIDE.guideId,guideName:BOOKING_GUIDE.guideName});
   closeBookingModal();
-  toast('预约成功！单号 '+r.data.bookingNo+'，等待导游确认');
+  toast('预约单已创建，待支付 ¥'+Number(r.data.payableAmount||r.data.totalAmount).toFixed(0)+'；付款后才会进入导游派单');
   loadMyBookings();
 }
 async function loadMyBookings(){
   const box=document.getElementById('booking-list');if(!box)return;
-  const r=await api('/api/v1/guide-bookings',{headers:{'X-User-Id':currentUid()}});
+  const [r,unread]=await Promise.all([
+    api('/api/v1/guide-bookings',{headers:{'X-User-Id':currentUid()}}),
+    api('/api/v1/guide-chat/unread')
+  ]);
   if(!r.ok){box.innerHTML=`<div class="empty">加载失败：${esc(JSON.stringify(r.data))}</div>`;return}
+  GUIDE_CHAT_UNREAD=(unread.ok&&unread.data.perBooking)?unread.data.perBooking:{};
   const list=r.data.list||[];
   if(!list.length){box.innerHTML='<div class="empty">还没有预约导游，去上面挑一位吧</div>';return}
-  box.innerHTML=list.map(b=>`<div class="item booking-row">
-    <div class="main"><h4>${esc(b.guideName)} <span class="status-pill ${esc(b.statusCode)}">${esc(b.statusLabel)}</span></h4>
-      <div class="sub">${esc(b.bookingNo)} · ${esc(b.cityName)} · ${esc(b.serviceDate)} 起 ${b.days} 天 · ${b.peopleCount} 人</div>
-      ${b.guideReply?`<div class="sub" style="color:#4338ca;margin-top:4px">导游回复：${esc(b.guideReply)}</div>`:''}
-      ${b.planSummary?`<div class="sub" style="color:#16a34a;margin-top:3px">✦ 关联行程：${esc(b.planSummary)}</div>`:''}
-    </div>
-    <div class="side" style="text-align:right">
-      <div class="price">¥${Number(b.totalAmount).toFixed(0)}</div>
-      ${b.statusCode==='pending'?`<button class="btn sm ghost" style="margin-top:6px" onclick="cancelBooking(${b.bookingId})">取消预约</button>`:''}
-    </div>
-  </div>`).join('');
+  const FLOW=['pending_payment','pending','confirmed','in_service','completed'];
+  const FLOW_LABEL=['待支付','导游接单','已接单','服务中','已完成'];
+  box.innerHTML=list.map(b=>{
+    const cancelled=b.statusCode==='cancelled';
+    const stepIdx=FLOW.indexOf(b.statusCode);
+    const flow=`<div class="bk-flow">${FLOW_LABEL.map((lab,i)=>{
+      const state=cancelled?'':(i<stepIdx?'done':(i===stepIdx?'cur':''));
+      return `${i?'<span class="bk-arrow">→</span>':''}<span class="bk-step ${state}">${i+1}. ${lab}</span>`;
+    }).join('')}${cancelled?'<span class="bk-step cancelled">已取消</span>':''}</div>`;
+    let actions='';
+    if(b.statusCode==='pending_payment'){
+      actions=`<button class="btn sm" style="margin-top:6px" onclick="payGuideBooking(${b.bookingId},${b.orderId},${Number(b.payableAmount||b.totalAmount)})">去支付 ¥${Number(b.payableAmount||b.totalAmount).toFixed(0)}</button>
+               <button class="btn sm ghost" style="margin-top:6px" onclick="cancelBooking(${b.bookingId})">取消预约</button>`;
+    }else if(b.statusCode==='pending'){
+      actions=`<button class="btn sm ghost" style="margin-top:6px" onclick="cancelBooking(${b.bookingId})">取消并申请退款</button>`;
+    }
+    const canChat=['confirmed','in_service','completed'].includes(b.statusCode);
+    const unreadCount=Number(GUIDE_CHAT_UNREAD[String(b.bookingId)]||0);
+    if(canChat){
+      actions=`<button class="btn sm ${b.statusCode==='completed'?'ghost':''}" style="margin-top:6px" onclick="openGuideChat(${b.bookingId})">联系导游${unreadCount?' ('+unreadCount+')':''}</button>`+(actions?'<div style="height:6px"></div>'+actions:'');
+    }
+    if(b.statusCode==='completed')actions+=`<div style="font-size:11px;color:#15803d;margin-top:6px">✓ 已完成</div>`;
+    return `<div class="item booking-row">
+      <div class="main"><h4>${esc(b.guideName)} <span class="status-pill ${esc(b.statusCode)}">${esc(b.statusLabel)}</span></h4>
+        <div class="sub">${esc(b.bookingNo)} · ${esc(b.cityName)} · ${esc(b.serviceDate)} 起 ${b.days} 天 · ${b.peopleCount} 人</div>
+        ${flow}
+        ${b.acceptDeadline?`<div class="sub" style="color:#b45309;margin-top:3px">⏱ 接单截止：${esc(b.acceptDeadline)}</div>`:''}
+        ${b.guideReply?`<div class="sub" style="color:#4338ca;margin-top:4px">导游回复：${esc(b.guideReply)}</div>`:''}
+        ${b.planSummary?`<div class="sub" style="color:#16a34a;margin-top:3px">✦ 关联行程：${esc(b.planSummary)}</div>`:''}
+      </div>
+      <div class="side" style="text-align:right">
+        <div class="price">¥${Number(b.payableAmount||b.totalAmount).toFixed(0)}</div>
+        ${actions}
+      </div>
+    </div>`;
+  }).join('');
+}
+async function payGuideBooking(id,orderId,amount){
+  if(!orderId){toast('预约订单尚未生成，请稍后刷新');return}
+  // 沙箱已配置 → 真实支付宝收银台，付款后由异步通知触发派单
+  if(await getAlipayConfig().then(c=>c.enabled)){
+    await api(`/api/v1/orders/${orderId}/payments`,{method:'POST',body:{paymentMethodCode:'alipay',clientType:'web'}});
+    const opened=await tryAlipayCheckout(orderId);
+    if(opened){toast('付款成功后预约将自动进入导游派单，请稍后刷新');return;}
+  }
+  const pay=await api(`/api/v1/orders/${orderId}/payments`,{
+    method:'POST',body:{paymentMethodCode:'alipay',clientType:'web'},
+    headers:{'X-User-Id':currentUid()}
+  });
+  if(!pay.ok){toast('发起支付失败：'+(pay.data.detail||'未知错误'));return}
+  const d=new Date();
+  const paidAt=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')} ${String(d.getHours()).padStart(2,'0')}:${String(d.getMinutes()).padStart(2,'0')}:${String(d.getSeconds()).padStart(2,'0')}`;
+  const cb=await api('/api/v1/payments/callback',{
+    method:'POST',
+    body:{
+      paymentNo:pay.data.paymentNo,orderId,paymentMethodCode:pay.data.paymentMethodCode,
+      amount:pay.data.amount,statusCode:'success',paidAt,channelTradeNo:'GUIDE_DEMO_'+id
+    },
+    headers:{'X-Demo-Payment-Signature':'mock-payment-signature'}
+  });
+  if(!cb.ok){toast('支付回调失败：'+(cb.data.detail||'未知错误'));return}
+  toast('支付成功，预约已进入导游接单');
+  loadMyBookings();
+}
+function chatApiPath(bookingId,suffix=''){
+  return `/api/v1/guide-chat/bookings/${bookingId}${suffix}`;
+}
+async function openGuideChat(bookingId){
+  if(!requireLogin('联系导游'))return;
+  GUIDE_CHAT_BOOKING=bookingId;
+  document.getElementById('guide-chat-mask').classList.add('show');
+  document.getElementById('guide-chat-title').textContent='与导游沟通';
+  document.getElementById('guide-chat-log').innerHTML='<div class="chat-empty">正在加载聊天记录…</div>';
+  await refreshGuideChat();
+  clearInterval(GUIDE_CHAT_TIMER);
+  GUIDE_CHAT_TIMER=setInterval(refreshGuideChat,5000);
+}
+function closeGuideChat(){
+  document.getElementById('guide-chat-mask')?.classList.remove('show');
+  clearInterval(GUIDE_CHAT_TIMER);GUIDE_CHAT_TIMER=null;GUIDE_CHAT_BOOKING=null;
+  loadMyBookings();
+}
+async function refreshGuideChat(){
+  if(!GUIDE_CHAT_BOOKING)return;
+  const r=await api(chatApiPath(GUIDE_CHAT_BOOKING));
+  const box=document.getElementById('guide-chat-log');if(!box)return;
+  if(!r.ok){box.innerHTML=`<div class="chat-empty">${esc(r.data.detail||'聊天加载失败')}</div>`;return}
+  document.getElementById('guide-chat-title').textContent='与 '+r.data.counterpartName+' 沟通';
+  const msgs=r.data.messages||[];
+  box.innerHTML=msgs.length?msgs.map(m=>{
+    const cls=m.messageType==='system'?'system':(m.isMine?'mine':'');
+    return `<div class="chat-msg ${cls}">${m.messageType==='system'?'':`<div class="who">${esc(m.senderName)}</div>`}<div class="bubble">${esc(m.content)}</div></div>`;
+  }).join(''):'<div class="chat-empty">还没有消息<br>可以先和导游确认集合地点和行程安排</div>';
+  box.scrollTop=box.scrollHeight;
+  const compose=document.getElementById('guide-chat-compose');
+  const readonly=document.getElementById('guide-chat-readonly');
+  compose.style.display=r.data.canSend?'flex':'none';
+  readonly.style.display=r.data.canSend?'none':'block';
+  delete GUIDE_CHAT_UNREAD[String(GUIDE_CHAT_BOOKING)];
+}
+async function sendGuideChat(){
+  if(GUIDE_CHAT_BUSY||!GUIDE_CHAT_BOOKING)return;
+  const input=document.getElementById('guide-chat-input');
+  const content=(input.value||'').trim();if(!content)return;
+  GUIDE_CHAT_BUSY=true;
+  const btn=document.getElementById('guide-chat-send');
+  if(btn)btn.disabled=true;
+  const r=await api(chatApiPath(GUIDE_CHAT_BOOKING,'/messages'),{method:'POST',body:{content}});
+  GUIDE_CHAT_BUSY=false;
+  if(btn)btn.disabled=false;
+  if(!r.ok){toast('消息发送失败：'+(r.data.detail||'未知错误'));return}
+  input.value='';
+  await refreshGuideChat();
 }
 async function cancelBooking(id){
   const r=await api(`/api/v1/guide-bookings/${id}/cancel`,{method:'POST',body:{reason:'行程有变'},headers:{'X-User-Id':currentUid()}});

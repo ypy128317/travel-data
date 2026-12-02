@@ -13,6 +13,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel
 
 from ..database import fetch_all, fetch_one
+from ..guide_dispatch_service import expire_dispatch_tasks
 from ..knowledge import KB
 from ..utils import fix_mojibake
 
@@ -31,6 +32,7 @@ ORDER_TYPE_LABEL = {
     "train_seat": "火车票",
     "bus_seat": "汽车票",
     "transfer_service": "接送服务",
+    "guide_service": "导游服务",
 }
 ORDER_STATUS_LABEL = {
     "pending_payment": "待支付",
@@ -48,10 +50,13 @@ REFUND_STATUS_LABEL = {
 }
 GUIDE_LEVEL_LABEL = {"gold": "金牌导游", "senior": "高级导游", "standard": "标准导游"}
 BOOKING_STATUS_LABEL = {
+    "pending_payment": "待支付",
     "pending": "待确认",
     "confirmed": "已确认",
+    "in_service": "服务中",
     "completed": "已完成",
     "cancelled": "已取消",
+    "refunding": "退款处理中",
 }
 
 
@@ -264,6 +269,14 @@ def guides_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
         for b in bookings
     ]
     return {"guides": guides, "bookings": booking_items}
+
+
+@router.post("/guide-dispatch/expire")
+def expire_guide_dispatch(
+    limit: int = Query(default=100, ge=1, le=500),
+) -> dict[str, int]:
+    """运营定时任务入口：处理导游接单超时并自动进入下一轮派单。"""
+    return expire_dispatch_tasks(limit=limit)
 
 
 @router.get("/ai-ops")

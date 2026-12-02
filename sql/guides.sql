@@ -5,6 +5,13 @@
 -- 重复执行安全：DROP IF EXISTS + CREATE，种子数据用 INSERT 前先清空。
 -- ============================================================
 
+-- 先删除依赖预约表的接单平台表，保证脚本可重复执行。
+DROP TABLE IF EXISTS guide_messages;
+DROP TABLE IF EXISTS guide_conversations;
+DROP TABLE IF EXISTS guide_booking_events;
+DROP TABLE IF EXISTS guide_settlements;
+DROP TABLE IF EXISTS guide_availability_locks;
+DROP TABLE IF EXISTS guide_dispatch_tasks;
 DROP TABLE IF EXISTS guide_bookings;
 DROP TABLE IF EXISTS guides;
 
@@ -36,7 +43,9 @@ CREATE TABLE guide_bookings (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     booking_no VARCHAR(50) NOT NULL COMMENT '预约单号',
     user_id BIGINT UNSIGNED NOT NULL COMMENT '预约用户 users.id',
-    guide_id BIGINT UNSIGNED NOT NULL COMMENT '导游 guides.id',
+    guide_id BIGINT UNSIGNED NULL COMMENT '最终接单导游；平台匹配阶段可为空',
+    order_id BIGINT UNSIGNED NULL COMMENT '关联 orders.id，导游服务统一走支付系统',
+    allocation_mode VARCHAR(20) NOT NULL DEFAULT 'direct' COMMENT 'direct=指定导游，platform=平台匹配',
     area_id BIGINT UNSIGNED NOT NULL COMMENT '服务城市 area_id',
     city_name VARCHAR(60) NOT NULL,
     service_date DATE NOT NULL COMMENT '服务日期',
@@ -50,15 +59,127 @@ CREATE TABLE guide_bookings (
     plan_summary VARCHAR(1000) NULL COMMENT '关联的 AI 行程摘要（联动用）',
     guide_reply VARCHAR(1000) NULL COMMENT '导游确认回复',
     confirmed_at DATETIME NULL,
+    accepted_at DATETIME NULL COMMENT '导游接单时间',
+    accept_deadline DATETIME NULL COMMENT '当前批次最晚接单时间',
+    service_started_at DATETIME NULL,
+    service_finished_at DATETIME NULL,
+    platform_fee DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT '平台佣金',
+    guide_income DECIMAL(12,2) NOT NULL DEFAULT 0.00 COMMENT '导游收入',
+    settlement_status VARCHAR(20) NOT NULL DEFAULT 'unsettled'
+        COMMENT 'unsettled/pending/settled/refund_pending/refunded',
+    dispatch_round INT NOT NULL DEFAULT 0 COMMENT '已派单轮次',
     cancelled_at DATETIME NULL,
     created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     UNIQUE KEY uk_guide_bookings_no (booking_no),
+    UNIQUE KEY uk_guide_bookings_order (order_id),
     KEY idx_guide_bookings_user (user_id, id),
     KEY idx_guide_bookings_guide (guide_id),
+    KEY idx_guide_bookings_dispatch (status_code, accept_deadline),
     CONSTRAINT fk_gb_user FOREIGN KEY (user_id) REFERENCES users (id),
     CONSTRAINT fk_gb_guide FOREIGN KEY (guide_id) REFERENCES guides (id)
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游预约单表';
+
+CREATE TABLE guide_dispatch_tasks (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    booking_id BIGINT UNSIGNED NOT NULL,
+    guide_id BIGINT UNSIGNED NOT NULL,
+    dispatch_round INT NOT NULL DEFAULT 1,
+    status_code VARCHAR(20) NOT NULL DEFAULT 'pending'
+        COMMENT 'pending/accepted/declined/expired/cancelled',
+    match_score DECIMAL(8,2) NOT NULL DEFAULT 0.00,
+    offered_at DATETIME NOT NULL,
+    expires_at DATETIME NOT NULL,
+    responded_at DATETIME NULL,
+    decline_reason VARCHAR(255) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_guide_dispatch_booking_guide_round (booking_id, guide_id, dispatch_round),
+    KEY idx_guide_dispatch_guide_status (guide_id, status_code, expires_at),
+    KEY idx_guide_dispatch_booking_status (booking_id, status_code),
+    CONSTRAINT fk_guide_dispatch_booking FOREIGN KEY (booking_id) REFERENCES guide_bookings (id),
+    CONSTRAINT fk_guide_dispatch_guide FOREIGN KEY (guide_id) REFERENCES guides (id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游派单任务';
+
+CREATE TABLE guide_availability_locks (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    guide_id BIGINT UNSIGNED NOT NULL,
+    service_date DATE NOT NULL,
+    booking_id BIGINT UNSIGNED NOT NULL,
+    status_code VARCHAR(20) NOT NULL DEFAULT 'active',
+    expires_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_guide_availability_guide_date (guide_id, service_date),
+    KEY idx_guide_availability_booking (booking_id),
+    CONSTRAINT fk_guide_availability_guide FOREIGN KEY (guide_id) REFERENCES guides (id),
+    CONSTRAINT fk_guide_availability_booking FOREIGN KEY (booking_id) REFERENCES guide_bookings (id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游档期占用锁';
+
+CREATE TABLE guide_settlements (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    booking_id BIGINT UNSIGNED NOT NULL,
+    guide_id BIGINT UNSIGNED NOT NULL,
+    gross_amount DECIMAL(12,2) NOT NULL,
+    platform_fee DECIMAL(12,2) NOT NULL,
+    guide_income DECIMAL(12,2) NOT NULL,
+    status_code VARCHAR(20) NOT NULL DEFAULT 'pending',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    settled_at DATETIME NULL,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_guide_settlements_booking (booking_id),
+    KEY idx_guide_settlements_guide_status (guide_id, status_code),
+    CONSTRAINT fk_guide_settlements_booking FOREIGN KEY (booking_id) REFERENCES guide_bookings (id),
+    CONSTRAINT fk_guide_settlements_guide FOREIGN KEY (guide_id) REFERENCES guides (id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游服务结算';
+
+CREATE TABLE guide_booking_events (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    booking_id BIGINT UNSIGNED NOT NULL,
+    event_type VARCHAR(50) NOT NULL,
+    guide_id BIGINT UNSIGNED NULL,
+    operator_role VARCHAR(20) NOT NULL,
+    note VARCHAR(1000) NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    KEY idx_guide_booking_events_booking (booking_id, created_at),
+    CONSTRAINT fk_guide_booking_events_booking FOREIGN KEY (booking_id) REFERENCES guide_bookings (id),
+    CONSTRAINT fk_guide_booking_events_guide FOREIGN KEY (guide_id) REFERENCES guides (id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游预约操作审计日志';
+
+CREATE TABLE guide_conversations (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    booking_id BIGINT UNSIGNED NOT NULL,
+    customer_id BIGINT UNSIGNED NOT NULL,
+    guide_id BIGINT UNSIGNED NOT NULL,
+    status_code VARCHAR(20) NOT NULL DEFAULT 'active',
+    last_message_at DATETIME NULL,
+    customer_last_read_at DATETIME NULL,
+    guide_last_read_at DATETIME NULL,
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+    UNIQUE KEY uk_guide_conversations_booking (booking_id),
+    KEY idx_guide_conversations_customer (customer_id, status_code),
+    KEY idx_guide_conversations_guide (guide_id, status_code),
+    KEY idx_guide_conversations_last_message (last_message_at),
+    CONSTRAINT fk_guide_conversations_booking FOREIGN KEY (booking_id) REFERENCES guide_bookings (id),
+    CONSTRAINT fk_guide_conversations_customer FOREIGN KEY (customer_id) REFERENCES users (id),
+    CONSTRAINT fk_guide_conversations_guide FOREIGN KEY (guide_id) REFERENCES guides (id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游预约订单会话';
+
+CREATE TABLE guide_messages (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    conversation_id BIGINT UNSIGNED NOT NULL,
+    booking_id BIGINT UNSIGNED NOT NULL,
+    sender_role VARCHAR(20) NOT NULL,
+    sender_id BIGINT UNSIGNED NULL,
+    message_type VARCHAR(20) NOT NULL DEFAULT 'text',
+    content VARCHAR(2000) NOT NULL,
+    created_at DATETIME NOT NULL,
+    KEY idx_guide_messages_conversation (conversation_id, id),
+    KEY idx_guide_messages_booking (booking_id, id),
+    CONSTRAINT fk_guide_messages_conversation FOREIGN KEY (conversation_id) REFERENCES guide_conversations (id),
+    CONSTRAINT fk_guide_messages_booking FOREIGN KEY (booking_id) REFERENCES guide_bookings (id)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT = '导游订单聊天消息';
 
 -- ==================== 种子数据：6 个主城市，每城 3 名导游 ====================
 INSERT INTO guides

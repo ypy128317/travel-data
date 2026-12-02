@@ -257,11 +257,67 @@ def _ensure_channel(channel_code: str) -> None:
         raise bad_request("sourceChannelCode 不合法")
 
 
+def _ensure_default_traveler(current_user_id: int, need: int) -> list[int]:
+    """没有出行人时，用当前用户信息自动创建默认出行人，保证机票/火车/汽车可直接下单。"""
+    existing = fetch_all(
+        """SELECT id FROM travelers
+           WHERE user_id=%s AND status_code='active' ORDER BY id LIMIT %s""",
+        (current_user_id, need),
+    )
+    ids = [int(r["id"]) for r in existing]
+    if len(ids) >= need:
+        return ids[:need]
+    user = fetch_one(
+        "SELECT nickname, phone, gender_code, birth_date FROM users WHERE id=%s",
+        (current_user_id,),
+    )
+    gender = "unknown"
+    if user:
+        gender = user.get("gender_code") or "unknown"
+        if gender not in ("male", "female", "unknown"):
+            gender = "unknown"
+    with db_cursor() as (_, cursor):
+        while len(ids) < need:
+            # 占位证件号：passport + 基于 user_id 的唯一编号，避免撞真实身份证唯一键
+            identity_no = f"DEMO{current_user_id}P{len(ids) + 1}"
+            cursor.execute(
+                """INSERT IGNORE INTO travelers
+                   (user_id, traveler_name, identity_no, identity_type_code,
+                    gender_code, birth_date, phone, status_code)
+                   VALUES (%s, %s, %s, 'passport', %s, %s, %s, 'active')""",
+                (
+                    current_user_id,
+                    (user or {}).get("nickname") or "出行人",
+                    identity_no,
+                    gender,
+                    (user or {}).get("birth_date"),
+                    (user or {}).get("phone"),
+                ),
+            )
+            new_id = cursor.lastrowid
+            if new_id:
+                ids.append(int(new_id))
+            else:
+                row = fetch_one(
+                    "SELECT id FROM travelers WHERE user_id=%s AND identity_no=%s",
+                    (current_user_id, identity_no),
+                )
+                if row:
+                    ids.append(int(row["id"]))
+                else:
+                    raise conflict("无法自动创建出行人，请到会员中心手动添加")
+    return ids[:need]
+
+
 def _validate_travelers(
     product_type: str, traveler_ids: list[int], quantity: int, current_user_id: int
 ) -> list[int]:
-    if product_type in REQUIRES_TRAVELER and len(traveler_ids) != quantity:
-        raise bad_request("当前商品类型必须为每个购买单元传入一个 travelerId")
+    if product_type in REQUIRES_TRAVELER:
+        # 兜底：用户没手动带 travelerIds 时自动创建/补齐默认出行人，避免"必须传入 travelerId"报错
+        if not traveler_ids or len(traveler_ids) < quantity:
+            traveler_ids = _ensure_default_traveler(current_user_id, quantity)
+        if len(traveler_ids) != quantity:
+            raise bad_request("当前商品类型必须为每个购买单元传入一个 travelerId")
     if not traveler_ids:
         return []
     placeholders = ", ".join(["%s"] * len(traveler_ids))
@@ -484,6 +540,8 @@ def _reserve_inventory(
     now: datetime | None = None,
 ) -> None:
     updated_at = now or local_now()
+    if product_type == "guide_service":
+        return
     if product_type == "hotel_room":
         affected = cursor.execute(
             """
@@ -579,6 +637,8 @@ def _release_inventory(
     now: datetime | None = None,
 ) -> None:
     updated_at = now or local_now()
+    if product_type == "guide_service":
+        return
     if product_type == "hotel_room":
         cursor.execute(
             """
@@ -658,6 +718,8 @@ def _capture_inventory(
     now: datetime | None = None,
 ) -> None:
     updated_at = now or local_now()
+    if product_type == "guide_service":
+        return
     if product_type == "hotel_room":
         cursor.execute(
             """
@@ -953,6 +1015,10 @@ def _complete_successful_payment(
         """,
         (paid_at, now, payment["order_id"]),
     )
+    if order["order_type_code"] == "guide_service":
+        from ..guide_dispatch_service import activate_booking_after_payment
+
+        activate_booking_after_payment(cursor, int(order["id"]), now)
 
     points_earned = int(paid_amount.to_integral_value(rounding=ROUND_DOWN))
     if points_earned > 0:
@@ -1055,6 +1121,15 @@ def _cancel_pending_order_in_tx(
         """,
         (cancel_reason, now, now, order["id"]),
     )
+    if order["order_type_code"] == "guide_service":
+        from ..guide_dispatch_service import release_unpaid_booking_for_order
+
+        release_unpaid_booking_for_order(
+            cursor,
+            int(order["id"]),
+            f"支付超时：{cancel_reason}",
+            now,
+        )
     cursor.execute(
         """
         SELECT user_coupon_id
@@ -1721,6 +1796,15 @@ def cancel_order(
             """,
             (body.cancelReason, now, now, order_id, current_user_id),
         )
+        if order["order_type_code"] == "guide_service":
+            from ..guide_dispatch_service import release_unpaid_booking_for_order
+
+            release_unpaid_booking_for_order(
+                cursor,
+                order_id,
+                f"游客取消订单：{body.cancelReason}",
+                now,
+            )
         for coupon_usage in coupon_usages:
             cursor.execute(
                 """
