@@ -90,11 +90,16 @@ createApp({
         statusIdx: 3,
       },
       refunds: {
-        cols: ['退款单号', '状态', '申请金额', '核准金额', '申请时间'],
-        cell: [r => esc(r.no), r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`,
-          r => '¥' + Number(r.requested || 0).toFixed(2), r => r.approved ? '¥' + Number(r.approved).toFixed(2) : '—', r => esc(r.requestedAt)],
-        plain: [r => r.no, r => r.status, r => r.requested, r => r.approved, r => r.requestedAt],
-        statusIdx: 1,
+        cols: ['退款单号', '商品', '状态', '申请金额', '核准金额', '申请时间', '操作'],
+        cell: [r => esc(r.no), r => esc(r.product || ('订单#' + r.orderId)),
+          r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`,
+          r => '¥' + Number(r.requested || 0).toFixed(2), r => r.approved ? '¥' + Number(r.approved).toFixed(2) : '—', r => esc(r.requestedAt),
+          r => r.status === '待处理'
+            ? `<button onclick="window.__refundDecision(${r.id},'approve')" style="background:#16a34a;color:#fff;border:0;border-radius:4px;padding:3px 8px;cursor:pointer;margin-right:4px">通过</button>` +
+              `<button onclick="window.__refundDecision(${r.id},'reject')" style="background:#dc2626;color:#fff;border:0;border-radius:4px;padding:3px 8px;cursor:pointer">驳回</button>`
+            : '—'],
+        plain: [r => r.no, r => r.product, r => r.status, r => r.requested, r => r.approved, r => r.requestedAt, r => ''],
+        statusIdx: 2,
       },
       guides: {
         cols: ['导游', '城市', '等级', '评分', '带团数', '单价/天', '状态'],
@@ -292,6 +297,21 @@ createApp({
     async function loadOrders() { const d = await aapi('/orders?limit=200'); tableData.value.orders = d.items || []; }
     async function loadUsers() { const d = await aapi('/users?limit=200'); tableData.value.users = d.items || []; }
     async function loadRefunds() { const d = await aapi('/refunds?limit=200'); tableData.value.refunds = d.items || []; }
+    /* 退款审批：通过=写流水并回写订单/积分/库存，驳回=释放明细可再次申请 */
+    window.__refundDecision = async (id, action) => {
+      const label = action === 'approve' ? '通过' : '驳回';
+      if (!confirm('确认' + label + '退款申请 #' + id + '？')) return;
+      const d = await aapi('/refund-requests/' + id + '/' + action, {
+        method: 'POST', body: { note: '后台审批' + label },
+      });
+      if (d && d.detail) {
+        alert('操作失败：' + (typeof d.detail === 'string' ? d.detail : JSON.stringify(d.detail)));
+        return;
+      }
+      await loadRefunds();
+      if (typeof loadOverview === 'function') await loadOverview();
+      alert(label + '成功：退款申请 #' + id);
+    };
     async function loadGuides() {
       const d = await aapi('/guides?limit=200');
       tableData.value.guides = d.guides || []; tableData.value.bookings = d.bookings || [];

@@ -9,13 +9,13 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, Query
+from fastapi import APIRouter, Depends, Header, Path, Query
 from pydantic import BaseModel
 
 from ..config import ADMIN_SESSION_HOURS
 from ..database import db_cursor, fetch_all, fetch_one
 from ..dependencies import AdminPrincipal, require_admin, require_admin_operator
-from ..errors import bad_request, unauthorized
+from ..errors import bad_request, conflict, not_found, unauthorized
 from ..guide_dispatch_service import expire_dispatch_tasks
 from ..knowledge import KB
 from ..security import (
@@ -28,7 +28,7 @@ from ..security import (
     verify_password,
 )
 from ..utils import fix_mojibake
-from ..utils import local_now
+from ..utils import local_now, make_no
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -351,26 +351,324 @@ def users_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     return {"items": items, "total": len(items)}
 
 
+def _restore_refunded_inventory(
+    cursor,
+    product_type: str,
+    product_id: int,
+    travel_time,
+    travel_end_time,
+    now,
+) -> None:
+    """退款成功：把支付时确认扣减的 sold_inventory 回补为 available_inventory。"""
+    if product_type == "guide_service":
+        return
+    tt = travel_time or now
+    if product_type == "hotel_room":
+        cursor.execute(
+            """UPDATE hotel_room_daily
+               SET available_inventory = available_inventory + 1,
+                   sold_inventory = GREATEST(sold_inventory - 1, 0), updated_at = %s
+               WHERE room_type_id = %s AND business_date >= DATE(%s) AND business_date < DATE(%s)""",
+            (now, product_id, tt, travel_end_time or tt),
+        )
+    elif product_type == "scenic_ticket":
+        cursor.execute(
+            """UPDATE scenic_ticket_daily
+               SET available_inventory = available_inventory + 1,
+                   sold_inventory = GREATEST(sold_inventory - 1, 0), updated_at = %s
+               WHERE ticket_type_id = %s AND business_date = DATE(%s)""",
+            (now, product_id, tt),
+        )
+    elif product_type in {"flight_cabin", "train_seat", "bus_seat"}:
+        table = {
+            "flight_cabin": "flight_cabin_inventory",
+            "train_seat": "train_seat_inventory",
+            "bus_seat": "bus_seat_inventory",
+        }[product_type]
+        cursor.execute(
+            f"""UPDATE {table}
+                SET available_inventory = available_inventory + 1,
+                    sold_inventory = GREATEST(sold_inventory - 1, 0), updated_at = %s
+                WHERE id = %s""",
+            (now, product_id),
+        )
+    else:
+        cursor.execute(
+            """UPDATE transfer_capacity_calendar
+               SET available_inventory = available_inventory + 1,
+                   sold_inventory = GREATEST(sold_inventory - 1, 0), updated_at = %s
+               WHERE transfer_service_id = %s AND business_date = DATE(%s)""",
+            (now, product_id, tt),
+        )
+
+
+def _refund_member_level(growth_value: int) -> str:
+    if growth_value >= 12000:
+        return "gold"
+    if growth_value >= 5000:
+        return "silver"
+    return "normal"
+
+
 @router.get("/refunds", dependencies=[Depends(require_admin)])
 def refunds_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     """退款申请列表。"""
     rows = _safe_all(
-        """SELECT rr.refund_request_no, rr.status_code, rr.requested_amount,
-                  rr.approved_amount, rr.requested_at
-           FROM refund_requests rr ORDER BY rr.requested_at DESC LIMIT %s""",
+        """SELECT rr.id, rr.refund_request_no, rr.status_code, rr.requested_amount,
+                  rr.approved_amount, rr.requested_at, rr.order_id, rr.order_item_id,
+                  rr.user_id, oi.product_name
+           FROM refund_requests rr
+           LEFT JOIN order_items oi ON oi.id = rr.order_item_id
+           ORDER BY rr.requested_at DESC LIMIT %s""",
         (limit,),
     )
     items = [
         {
+            "id": int(r["id"]),
             "no": r["refund_request_no"],
             "status": REFUND_STATUS_LABEL.get(r["status_code"], r["status_code"]),
             "requested": round(_num(r["requested_amount"]), 2),
             "approved": round(_num(r["approved_amount"]), 2),
             "requestedAt": str(r["requested_at"])[:19] if r.get("requested_at") else "",
+            "orderId": r["order_id"],
+            "orderItemId": r["order_item_id"],
+            "user": r["user_id"],
+            "product": r.get("product_name") or "",
         }
         for r in rows
     ]
     return {"items": items, "total": len(items)}
+
+
+class RefundDecisionBody(BaseModel):
+    approvedAmount: float | None = None
+    note: str = ""
+
+
+@router.post(
+    "/refund-requests/{refundRequestId}/approve",
+    dependencies=[Depends(require_admin_operator)],
+)
+def approve_refund_request(
+    body: RefundDecisionBody,
+    refund_request_id: Annotated[int, Path(alias="refundRequestId")],
+) -> dict[str, Any]:
+    """审批通过：同一事务写退款流水、回写订单/明细状态、撤销积分并回补库存。"""
+    now = local_now()
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "SELECT * FROM refund_requests WHERE id = %s FOR UPDATE",
+            (refund_request_id,),
+        )
+        req = cursor.fetchone()
+        if req is None:
+            raise not_found("退款申请不存在")
+        if req["status_code"] != "pending":
+            raise conflict("该退款申请已处理，不能重复审批")
+        requested = float(req["requested_amount"])
+        approved = (
+            float(body.approvedAmount)
+            if body.approvedAmount is not None
+            else requested
+        )
+        if approved <= 0 or approved > requested:
+            raise bad_request("核准金额必须大于 0 且不超过申请金额")
+
+        cursor.execute(
+            """SELECT * FROM order_items
+               WHERE id = %s AND order_id = %s AND user_id = %s FOR UPDATE""",
+            (req["order_item_id"], req["order_id"], req["user_id"]),
+        )
+        item = cursor.fetchone()
+        if item is None:
+            raise not_found("退款明细不存在")
+        if item["status_code"] not in {"paid", "ticketed", "completed"}:
+            raise conflict("该明细当前状态不允许退款")
+
+        cursor.execute(
+            """SELECT COALESCE(SUM(amount), 0) AS total
+               FROM refund_records WHERE order_item_id = %s AND status_code = 'success'""",
+            (item["id"],),
+        )
+        already = float(cursor.fetchone()["total"] or 0)
+        sale_amount = float(item["sale_amount"])
+        if already + approved > sale_amount + 0.005:
+            raise conflict("核准金额超过该明细剩余可退金额")
+
+        cursor.execute(
+            """SELECT id, payment_no FROM payments
+               WHERE order_id = %s AND status_code = 'success' ORDER BY id LIMIT 1""",
+            (req["order_id"],),
+        )
+        payment = cursor.fetchone()
+
+        cursor.execute(
+            """UPDATE refund_requests
+               SET status_code = 'approved', approved_amount = %s,
+                   processed_at = %s, updated_at = %s WHERE id = %s""",
+            (approved, now, now, refund_request_id),
+        )
+        refund_no = make_no("RF") + str(refund_request_id)
+        cursor.execute(
+            """INSERT INTO refund_records (
+                   refund_no, refund_request_id, order_id, order_item_id, user_id,
+                   payment_id, currency_code, amount, status_code,
+                   processed_at, created_at, updated_at
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'success', %s, %s, %s)""",
+            (
+                refund_no,
+                refund_request_id,
+                req["order_id"],
+                item["id"],
+                req["user_id"],
+                payment["id"] if payment else None,
+                "CNY",
+                approved,
+                now,
+                now,
+                now,
+            ),
+        )
+        cursor.execute(
+            "UPDATE refund_requests SET status_code = 'success', updated_at = %s WHERE id = %s",
+            (now, refund_request_id),
+        )
+
+        new_refunded = round(already + approved, 2)
+        will_full = new_refunded >= sale_amount - 0.005
+        full_flag = 1 if will_full else 0
+        cursor.execute(
+            """UPDATE order_items
+               SET refunded_amount = %s,
+                   status_code = CASE WHEN %s = 1 THEN 'refunded' ELSE status_code END,
+                   refunded_at = CASE WHEN %s = 1 THEN %s ELSE refunded_at END,
+                   updated_at = %s
+               WHERE id = %s""",
+            (new_refunded, full_flag, full_flag, now, now, item["id"]),
+        )
+        cursor.execute(
+            """SELECT COUNT(*) AS total,
+                      SUM(CASE WHEN status_code = 'refunded' THEN 1 ELSE 0 END) AS done
+               FROM order_items WHERE order_id = %s""",
+            (req["order_id"],),
+        )
+        agg = cursor.fetchone()
+        all_refunded = (
+            int(agg["total"] or 0) > 0
+            and int(agg["done"] or 0) == int(agg["total"])
+        )
+        cursor.execute(
+            """SELECT COALESCE(SUM(amount), 0) AS total
+               FROM refund_records WHERE order_id = %s AND status_code = 'success'""",
+            (req["order_id"],),
+        )
+        order_refunded = float(cursor.fetchone()["total"] or 0)
+        if all_refunded:
+            cursor.execute(
+                """UPDATE orders
+                   SET status_code = 'refunded', refunded_amount = %s,
+                       finalized_at = %s, updated_at = %s WHERE id = %s""",
+                (order_refunded, now, now, req["order_id"]),
+            )
+        else:
+            cursor.execute(
+                "UPDATE orders SET refunded_amount = %s, updated_at = %s WHERE id = %s",
+                (order_refunded, now, req["order_id"]),
+            )
+
+        cursor.execute(
+            "SELECT paid_amount FROM orders WHERE id = %s", (req["order_id"],)
+        )
+        order_row = cursor.fetchone()
+        paid_amount = float(order_row["paid_amount"] or 0) if order_row else 0
+        revoked = 0
+        if paid_amount > 0:
+            earned = int(paid_amount)
+            revoked = min(earned, max(0, int(round(earned * approved / paid_amount))))
+        if revoked > 0:
+            cursor.execute(
+                """SELECT points_balance, growth_value FROM member_accounts
+                   WHERE user_id = %s FOR UPDATE""",
+                (req["user_id"],),
+            )
+            ma = cursor.fetchone()
+            if ma is not None:
+                new_balance = max(0, int(ma["points_balance"]) - revoked)
+                new_growth = max(0, int(ma["growth_value"]) - revoked)
+                cursor.execute(
+                    """INSERT INTO member_point_ledger (
+                           user_id, ledger_type_code, points_delta, balance_after, created_at
+                       ) VALUES (%s, 'order_earn_revoke', %s, %s, %s)""",
+                    (req["user_id"], -revoked, new_balance, now),
+                )
+                cursor.execute(
+                    """UPDATE member_accounts
+                       SET points_balance = %s, growth_value = %s,
+                           member_level_code = %s, updated_at = %s WHERE user_id = %s""",
+                    (
+                        new_balance,
+                        new_growth,
+                        _refund_member_level(new_growth),
+                        now,
+                        req["user_id"],
+                    ),
+                )
+
+        if will_full:
+            _restore_refunded_inventory(
+                cursor,
+                item["product_type_code"],
+                int(item["product_id"]),
+                item["travel_time"],
+                item["travel_end_time"],
+                now,
+            )
+
+    return {
+        "refundRequestId": refund_request_id,
+        "refundNo": refund_no,
+        "statusCode": "success",
+        "approvedAmount": round(approved, 2),
+        "orderId": req["order_id"],
+        "orderItemId": item["id"],
+        "orderStatusCode": "refunded" if all_refunded else "paid",
+        "pointsRevoked": revoked,
+        "inventoryRestored": will_full,
+        "note": body.note,
+    }
+
+
+@router.post(
+    "/refund-requests/{refundRequestId}/reject",
+    dependencies=[Depends(require_admin_operator)],
+)
+def reject_refund_request(
+    body: RefundDecisionBody,
+    refund_request_id: Annotated[int, Path(alias="refundRequestId")],
+) -> dict[str, Any]:
+    """审批驳回：不写流水，明细恢复为可再次申请退款。"""
+    now = local_now()
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            "SELECT id, status_code FROM refund_requests WHERE id = %s FOR UPDATE",
+            (refund_request_id,),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            raise not_found("退款申请不存在")
+        if row["status_code"] != "pending":
+            raise conflict("该退款申请已处理，不能重复审批")
+        cursor.execute(
+            """UPDATE refund_requests
+               SET status_code = 'rejected', approved_amount = 0,
+                   processed_at = %s, updated_at = %s WHERE id = %s""",
+            (now, now, refund_request_id),
+        )
+    return {
+        "refundRequestId": refund_request_id,
+        "statusCode": "rejected",
+        "note": body.note,
+    }
 
 
 @router.get("/guides", dependencies=[Depends(require_admin)])

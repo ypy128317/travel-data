@@ -967,7 +967,13 @@ async function loadRefundList(){
   const r=await api('/api/v1/refund-requests',{params:{pageNo:1,pageSize:20},headers:{'X-User-Id':u}});
   const box=document.getElementById('refund-list');
   if(!r.ok){box.innerHTML=`<div class="empty">${esc(JSON.stringify(r.data))}</div>`;return}
-  box.innerHTML=(r.data.list||[]).map(x=>`<div class="item"><div class="main"><h4>${esc(x.refundRequestNo)} · ${esc(x.statusCode)}</h4><div class="sub">订单 #${x.orderId} · 明细 #${x.orderItemId} · ${esc(x.requestedAt)}</div></div><div class="side"><div class="price">¥${Number(x.requestedAmount||0).toFixed(0)}</div></div></div>`).join('')||'<div class="empty">暂无退款申请</div>';
+  const RS={pending:'待处理',approved:'已通过',rejected:'已驳回',success:'已退款'};
+  box.innerHTML=(r.data.list||[]).map(x=>{
+    const st=RS[x.statusCode]||x.statusCode;
+    const amt=(x.statusCode==='success'&&x.approvedAmount!=null)?x.approvedAmount:x.requestedAmount;
+    const color=x.statusCode==='success'?'#1a7f37':x.statusCode==='rejected'?'#b91c1c':'';
+    return `<div class="item"><div class="main"><h4>${esc(x.refundRequestNo)} · <span style="color:${color}">${esc(st)}</span></h4><div class="sub">订单 #${x.orderId} · 明细 #${x.orderItemId} · ${esc(x.requestedAt)}</div></div><div class="side"><div class="price">¥${Number(amt||0).toFixed(2)}</div></div></div>`;
+  }).join('')||'<div class="empty">暂无退款申请</div>';
 }
 
 /* ==================== 接口控制台 ==================== */
