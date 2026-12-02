@@ -39,14 +39,19 @@ jobs:
           $GIT remote get-url origin >/dev/null 2>&1 || \
             $GIT remote add origin https://github.com/ypy128317/travel-data.git
           FETCH_OK=0
-          for attempt in 1 2 3; do
-            echo "=== git fetch attempt ${attempt}/3 ==="
-            if FETCH_OUT=$($GIT -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=30 fetch origin main 2>&1); then
+          for attempt in 1 2 3 4 5; do
+            echo "=== git fetch attempt ${attempt}/5 ==="
+            # 国内到 GitHub 偶发降速：原 lowSpeedLimit=1000/lowSpeedTime=30 会把
+            # "慢但仍在传" 的 fetch 误判为超时（实测连续 3 次 Operation too slow）。
+            # 改为禁用低速检测 + 单次整体超时 180s，靠多次重试兜住链路抖动。
+            if FETCH_OUT=$(timeout 180 $GIT -c http.version=HTTP/1.1 \
+                -c http.lowSpeedLimit=0 -c http.postBuffer=524288000 \
+                fetch origin main 2>&1); then
               FETCH_OK=1
               break
             fi
-            echo "fetch 失败，10 秒后重试: $(echo "$FETCH_OUT" | tr '\n' ' ')"
-            sleep 10
+            echo "fetch 失败，15 秒后重试: $(echo "$FETCH_OUT" | tr '\n' ' ')"
+            sleep 15
           done
           if [ "$FETCH_OK" != "1" ]; then
             echo "::error::git fetch 失败: $(echo "$FETCH_OUT" | tr '\n' ' ')"
