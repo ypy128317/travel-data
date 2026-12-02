@@ -654,6 +654,10 @@ async function createOrder(){
   let items;
   if(multi){
     items=trade.preset.items.map(x=>({...x}));
+    // 同一订单内所有明细类型必须一致，提前给出友好提示而不是等后端 400
+    if(new Set(items.map(x=>x.productTypeCode)).size>1){
+      toast('联程各段商品类型不一致，无法合并为同一订单');return;
+    }
   } else {
     let item;
     if(trade.preset && trade.preset.item && +document.getElementById('t-pid').value===trade.preset.item.productId){
@@ -684,7 +688,9 @@ async function createOrder(){
       }
     }
   }
-  const body={orderTypeCode:type,sourceChannelCode:'app',currencyCode:'CNY',items,usePoints:false};
+  // 以明细自身的商品类型为准，避免隐藏字段与联程明细不一致导致 400
+  const orderType=(items[0]&&items[0].productTypeCode)||type;
+  const body={orderTypeCode:orderType,sourceChannelCode:'app',currencyCode:'CNY',items,usePoints:false};
   const box=document.getElementById('t-resp'); box.innerHTML='<div class="loading"><span class="spin"></span>提交中...</div>';
   try{
     const r=await api('/api/v1/orders',{method:'POST',body,headers:{'X-User-Id':u}});
@@ -2310,8 +2316,10 @@ function renderTrade(){
     s.classList.toggle('done',n<trade.step);
   });
   const b=document.getElementById('trade-body');if(!b)return;
-  const pre=trade.preset, it=pre?pre.item:null;
+  const pre=trade.preset;
   const multi=pre&&Array.isArray(pre.items)&&pre.items.length>1;
+  // 联程 preset 只有 items 没有 item，必须回退到第一段，否则会误判成 hotel_room
+  const it=pre?(pre.item||(multi?pre.items[0]:null)):null;
   const ptype=it?it.productTypeCode:'hotel_room';
   const pid=it?it.productId:1, pname=multi?(pre.label||'联程 '+pre.items.length+' 段'):(it?it.productName:'演示商品');
   const d1=it?(it.checkInDate||(it.travelTime||'').slice(0,10)):daysFromNow(6);

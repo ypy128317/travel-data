@@ -329,28 +329,125 @@ def _local_infer_needs(req: "PlanRequest") -> list[dict[str, str]]:
     return out
 
 
+# ---------- 本地降级行程：按天错开主题/文案/商品，避免 N 天全是同一张票 ----------
+
+_CITY_HIGHLIGHTS: dict[str, list[str]] = {
+    "上海": ["外滩滨江", "豫园与城隍庙", "武康路梧桐街区", "南京路步行街", "陆家嘴滨江", "田子坊老弄堂"],
+    "北京": ["天安门广场", "什刹海胡同", "颐和园昆明湖", "798 艺术区", "前门大街", "景山公园"],
+    "三亚": ["椰梦长廊", "亚龙湾沙滩", "蜈支洲岛", "天涯镇", "后海村", "鹿回头"],
+    "厦门": ["鼓浪屿", "环岛路", "曾厝垵", "沙坡尾", "中山路", "南普陀寺"],
+    "成都": ["宽窄巷子", "锦里古街", "人民公园", "春熙路", "东郊记忆", "浣花溪"],
+    "杭州": ["西湖断桥", "灵隐寺", "河坊街", "龙井村", "京杭大运河", "宋城"],
+    "云南": ["滇池海埂", "大理古城", "丽江古城", "洱海环线", "束河古镇", "玉龙雪山远景"],
+    "张家界": ["国家森林公园", "天门山", "十里画廊", "金鞭溪", "玻璃栈道", "溪布街"],
+    "西安": ["城墙", "回民街", "大雁塔", "大唐不夜城", "兵马俑", "钟鼓楼"],
+    "重庆": ["洪崖洞", "解放碑", "磁器口", "长江索道", "李子坝", "南山一棵树"],
+    "南京": ["中山陵", "夫子庙秦淮河", "玄武湖", "老门东", "先锋书店", "总统府"],
+    "青岛": ["栈桥", "八大关", "五四广场", "小麦岛", "啤酒街", "崂山"],
+    "苏州": ["拙政园", "平江路", "山塘街", "金鸡湖", "虎丘", "诚品书店"],
+    "广州": ["沙面", "上下九", "珠江夜游", "陈家祠", "越秀公园", "永庆坊"],
+    "桂林": ["象鼻山", "两江四湖", "东西巷", "遇龙河", "十里画廊", "兴坪古镇"],
+}
+_DAY_THEMES = ["地标初访", "深度体验", "夜色慢游", "城市漫游", "文化寻味", "休闲拾遗", "返程留白"]
+_MORNING_POOL = [
+    "酒店早餐后出发，先走一段城市慢路线，感受{town}的晨间氛围",
+    "睡到自然醒，从一顿{town}本地早点开始，避开人流高峰",
+    "上午留给{h1}一带，边走边拍，节奏放轻",
+    "先去老街或市集逛一圈，看看{town}人的日常",
+    "安排一段短途接驳，把体力留给下午的重点项目",
+    "不赶行程，上午在住处周边自由活动、补给休息",
+    "整理行李，留半天弹性时间应对返程",
+]
+_EVENING_POOL = [
+    "晚餐挑一家本地风味小馆，饭后沿{h1}散步消食",
+    "入夜后看{town}的灯光，找一处观景位慢慢坐一会儿",
+    "尝尝当地夜市与小吃，早点回酒店休息",
+    "安排一顿正式的本地菜，给这天收个尾",
+    "晚间不排硬性项目，自由活动或体验酒店设施",
+    "沿水岸或老街夜游，拍几张夜景再回去",
+    "提前收拾行李，确认次日交通，早点休息",
+]
+
+
+def _pick_scenic(scenics: list[dict[str, Any]], idx: int,
+                 used_refs: set[Any]) -> tuple[dict[str, Any] | None, str]:
+    """按天挑一个不同景点；景点不够时换同景点的不同票型，并标注体验差异。"""
+    if not scenics:
+        return None, ""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for s in scenics:
+        groups.setdefault(str(s.get("name", "")).split("-")[0], []).append(s)
+    keys = list(groups.keys())
+    group = groups[keys[idx % len(keys)]]
+    round_no = idx // len(keys)
+    fresh = [x for x in group if x.get("refId") not in used_refs]
+    pool = fresh or group
+    spot = pool[round_no % len(pool)]
+    variant = str(spot.get("name", "")).split("-", 1)[-1]
+    if round_no > 0 and len(keys) > 1:
+        note = f"（{variant}）"
+    else:
+        note = ""  # 商品全名里已含票型，不再重复
+    return spot, note
+
+
+def _build_local_days(req: PlanRequest, products: dict[str, list[dict[str, Any]]],
+                      start: int = 1, used_refs: set[Any] | None = None) -> list[dict[str, Any]]:
+    """生成本地降级行程：主题、文案、景点、票型都按天错开。"""
+    scenics = products.get("scenics") or []
+    hotels = products.get("hotels") or []
+    used: set[Any] = set(used_refs or ())
+    town = (req.city or "当地").replace("市", "")
+    highlights = _CITY_HIGHLIGHTS.get(town, [f"{town}特色街区"])
+    distinct_spots = len({str(s.get("name", "")).split("-")[0] for s in scenics})
+    out: list[dict[str, Any]] = []
+    for d in range(start, req.days + 1):
+        idx = d - 1
+        spot, note = _pick_scenic(scenics, idx, used)
+        if spot is not None:
+            used.add(spot.get("refId"))
+        h1 = highlights[idx % len(highlights)]
+        theme = _DAY_THEMES[idx % len(_DAY_THEMES)]
+        morning = _MORNING_POOL[idx % len(_MORNING_POOL)].format(town=town, h1=h1)
+        evening = _EVENING_POOL[idx % len(_EVENING_POOL)].format(town=town, h1=h1)
+        if spot is not None:
+            price = float(spot.get("price") or 0)
+            name = str(spot.get("name", ""))
+            if distinct_spots == 1:
+                # 该城市只有一处可售景点：让城市街区当每天主线，避免三天都写同一个塔
+                afternoon = (f"主线路：{h1} 深度慢逛与街拍；"
+                             f"当日可下单 {name}（¥{price:.0f}）作为打卡项目")
+            else:
+                afternoon = f"重点游览 {name}（¥{price:.0f}）{note}；顺路把 {h1} 一带走透"
+            recs: list[dict[str, Any]] = [spot]
+            title = f"第{d}天 · {theme} · {name.split('-')[0]}"
+            if distinct_spots == 1:
+                title += f"（{name.split('-', 1)[-1]}）"
+        else:
+            afternoon = f"城市漫步：{h1} 与周边街区自由探索"
+            recs = []
+            title = f"第{d}天 · {theme}"
+        if d == 1 and hotels:
+            recs = recs + hotels[:1]
+        out.append({
+            "day": d, "title": title,
+            "morning": morning, "afternoon": afternoon, "evening": evening,
+            "recommendations": recs,
+        })
+    return out
+
+
 def _fallback_plan(req: PlanRequest, products: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """无 Key / 调用失败时的本地降级行程，保证演示不中断。"""
     hotels = products["hotels"][:1]
-    scenics = products["scenics"]
-    days_plan = []
-    for d in range(1, req.days + 1):
-        spot = scenics[(d - 1) % len(scenics)] if scenics else None
-        days_plan.append(
-            {
-                "day": d,
-                "title": f"第{d}天 · {'探索城市' if not spot else spot['name'].split('-')[0]}",
-                "morning": "酒店早餐后出发，感受当地晨间氛围" if hotels else "自由活动",
-                "afternoon": f"游览 {spot['name']}（¥{spot['price']:.0f}）" if spot else "城市漫步",
-                "evening": "品尝当地特色美食，早点休息",
-                "recommendations": ([spot] if spot else []) + (hotels if d == 1 else []),
-            }
-        )
+    days_plan = _build_local_days(req, products)
+    picked = [r for day in days_plan for r in day["recommendations"]]
     return {
         "city": req.city, "days": req.days, "budget": req.budget,
-        "summary": f"为您规划{req.city}{req.days}日游（本地推荐模式）。",
+        "summary": f"为您规划{req.city}{req.days}日游（本地推荐模式），按天错开主题与体验。",
         "days_plan": days_plan,
-        "hotels": hotels, "estimated_cost": sum(s["price"] for s in scenics[:req.days]),
+        "hotels": hotels,
+        "estimated_cost": round(sum(float(r.get("price") or 0) for r in picked), 2),
         "ai_powered": False,
         "inferred_needs": _local_infer_needs(req),  # 降级也能展示隐式需求识别
     }
@@ -363,22 +460,14 @@ def _force_day_count(data: dict[str, Any], req: PlanRequest,
     if not isinstance(plan, list):
         plan = []
     target = req.days
-    # 天数不足：用真实商品按天轮换补足，避免空白天
+    # 天数不足：补的天同样按主题/商品错开，不复制硬编码模板
     if len(plan) < target:
-        scenics = products.get("scenics") or []
-        hotels = products.get("hotels") or []
-        for d in range(len(plan) + 1, target + 1):
-            spot = scenics[(d - 1) % len(scenics)] if scenics else None
-            hotel = hotels[0] if hotels else None
-            recs = ([spot] if spot else []) + ([hotel] if hotel and d == 1 else [])
-            plan.append({
-                "day": d,
-                "title": f"第{d}天 · {'深度探索' if not spot else str(spot.get('name', '').split('-')[0])}",
-                "morning": "酒店早餐后出发，开启当天旅程",
-                "afternoon": f"游览 {spot['name']}" if spot else "城市深度漫步与自由探索",
-                "evening": "品尝当地特色美食，感受夜色",
-                "recommendations": recs,
-            })
+        used = {
+            r.get("refId")
+            for day in plan if isinstance(day, dict)
+            for r in (day.get("recommendations") or []) if isinstance(r, dict)
+        }
+        plan.extend(_build_local_days(req, products, start=len(plan) + 1, used_refs=used))
     # 天数超出：截断
     elif len(plan) > target:
         plan = plan[:target]
