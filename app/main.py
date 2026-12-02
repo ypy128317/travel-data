@@ -96,6 +96,12 @@ def guide_script() -> Response:
     return _no_cache(FileResponse(STATIC_DIR / "guide.js", media_type="application/javascript"))
 
 
+@app.get("/notify.js", tags=["meta"], include_in_schema=False)
+def notify_script() -> Response:
+    """三端通用站内通知铃铛组件。"""
+    return _no_cache(FileResponse(STATIC_DIR / "notify.js", media_type="application/javascript"))
+
+
 @app.get("/map", tags=["meta"], include_in_schema=False, response_class=HTMLResponse)
 def map_page() -> HTMLResponse:
     """独立线路地图页：Key 从 .env 读取后注入，前端源码不含真实 Key。"""
