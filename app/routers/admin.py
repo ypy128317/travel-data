@@ -12,7 +12,14 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Header, Path, Query
 from pydantic import BaseModel
 
-from ..config import ADMIN_SESSION_HOURS
+from .. import alipay_service
+from ..config import (
+    ADMIN_SESSION_HOURS,
+    ALIPAY_APPID,
+    ALIPAY_ENABLED,
+    ALIPAY_PRIVATE_KEY,
+    ALIPAY_PUBLIC_KEY,
+)
 from ..database import db_cursor, fetch_all, fetch_one
 from ..dependencies import AdminPrincipal, require_admin, require_admin_operator
 from ..errors import bad_request, conflict, not_found, unauthorized
@@ -416,7 +423,9 @@ def refunds_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]
     rows = _safe_all(
         """SELECT rr.id, rr.refund_request_no, rr.status_code, rr.requested_amount,
                   rr.approved_amount, rr.requested_at, rr.order_id, rr.order_item_id,
-                  rr.user_id, oi.product_name
+                  rr.user_id, oi.product_name,
+                  (SELECT rc.alipay_refund_no FROM refund_records rc
+                    WHERE rc.refund_request_id = rr.id LIMIT 1) AS alipay_refund_no
            FROM refund_requests rr
            LEFT JOIN order_items oi ON oi.id = rr.order_item_id
            ORDER BY rr.requested_at DESC LIMIT %s""",
@@ -434,6 +443,8 @@ def refunds_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]
             "orderItemId": r["order_item_id"],
             "user": r["user_id"],
             "product": r.get("product_name") or "",
+            "refundChannel": "alipay_sandbox" if r.get("alipay_refund_no") else "",
+            "alipayRefundNo": r.get("alipay_refund_no") or "",
         }
         for r in rows
     ]
@@ -453,8 +464,32 @@ def approve_refund_request(
     body: RefundDecisionBody,
     refund_request_id: Annotated[int, Path(alias="refundRequestId")],
 ) -> dict[str, Any]:
-    """审批通过：同一事务写退款流水、回写订单/明细状态、撤销积分并回补库存。"""
+    """审批通过：沙箱支付单先调真实支付宝退款，成功后写流水、回写状态、撤销积分并回补库存。"""
     now = local_now()
+
+    # 预检（只读）：拿到支付渠道，决定是否需要调用真实支付宝退款。
+    pre = fetch_one("SELECT * FROM refund_requests WHERE id = %s", (refund_request_id,))
+    if pre is None:
+        raise not_found("退款申请不存在")
+    if pre["status_code"] != "pending":
+        raise conflict("该退款申请已处理，不能重复审批")
+    pre_payment = fetch_one(
+        """SELECT id, payment_no, payment_channel, trade_no, amount
+           FROM payments
+           WHERE order_id = %s AND status_code = 'success' ORDER BY id LIMIT 1""",
+        (pre["order_id"],),
+    )
+    alipay_ready = bool(
+        ALIPAY_ENABLED and ALIPAY_APPID and ALIPAY_PRIVATE_KEY and ALIPAY_PUBLIC_KEY
+    )
+    is_sandbox_order = bool(
+        alipay_ready
+        and pre_payment is not None
+        and pre_payment.get("payment_channel") == "alipay_sandbox"
+    )
+    # out_request_no 用退款申请 id：同一申请重试时支付宝侧幂等，不会重复退款
+    out_request_no = f"RF{refund_request_id}"
+
     with db_cursor() as (_, cursor):
         cursor.execute(
             "SELECT * FROM refund_requests WHERE id = %s FOR UPDATE",
@@ -496,11 +531,25 @@ def approve_refund_request(
             raise conflict("核准金额超过该明细剩余可退金额")
 
         cursor.execute(
-            """SELECT id, payment_no FROM payments
+            """SELECT id, payment_no, payment_channel, trade_no FROM payments
                WHERE order_id = %s AND status_code = 'success' ORDER BY id LIMIT 1""",
             (req["order_id"],),
         )
         payment = cursor.fetchone()
+
+        # 所有本地校验通过后，才调用真实支付宝退款；失败则抛错回滚，不写任何本地流水。
+        # 事务持有行锁期间做网络调用，能避免并发重复审批；沙箱退款通常 1~2 秒完成。
+        alipay_result: dict[str, Any] | None = None
+        sandbox_payment = (
+            payment if payment and payment.get("payment_channel") == "alipay_sandbox" else None
+        )
+        if is_sandbox_order and sandbox_payment is not None:
+            alipay_result = alipay_service.trade_refund(
+                payment_no=sandbox_payment["payment_no"],
+                refund_no=out_request_no,
+                amount=f"{approved:.2f}",
+                reason=body.note or f"云游旅行订单退款 #{req['order_id']}",
+            )
 
         cursor.execute(
             """UPDATE refund_requests
@@ -513,8 +562,9 @@ def approve_refund_request(
             """INSERT INTO refund_records (
                    refund_no, refund_request_id, order_id, order_item_id, user_id,
                    payment_id, currency_code, amount, status_code,
+                   alipay_refund_no, alipay_trade_no,
                    processed_at, created_at, updated_at
-               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'success', %s, %s, %s)""",
+               ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'success', %s, %s, %s, %s, %s)""",
             (
                 refund_no,
                 refund_request_id,
@@ -524,6 +574,8 @@ def approve_refund_request(
                 payment["id"] if payment else None,
                 "CNY",
                 approved,
+                out_request_no if alipay_result else None,
+                (alipay_result or {}).get("tradeNo") or None,
                 now,
                 now,
                 now,
@@ -635,6 +687,9 @@ def approve_refund_request(
         "pointsRevoked": revoked,
         "inventoryRestored": will_full,
         "note": body.note,
+        "refundChannel": "alipay_sandbox" if alipay_result else "local",
+        "alipayRefundNo": out_request_no if alipay_result else None,
+        "alipayTradeNo": (alipay_result or {}).get("tradeNo") or None,
     }
 
 

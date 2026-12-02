@@ -77,28 +77,36 @@ jobs:
           echo "=== 静态目录 ==="
           ls -l /opt/travel-data/static/
 
-      - name: 3. 执行登录权限数据库升级
+      - name: 3. 执行数据库升级（登录权限 + 支付宝退款）
         run: |
           set -e
           cd /opt/travel-data
-          set +e
-          MIGRATION_OUTPUT=$(docker exec -i travel-mysql \
-            sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 travel' \
-            < sql/migrations/auth_rbac_upgrade.sql 2>&1)
-          MIGRATION_STATUS=$?
-          set -e
-          echo "$MIGRATION_OUTPUT"
-          if [ "$MIGRATION_STATUS" -ne 0 ]; then
-            MESSAGE=$(printf '%s' "$MIGRATION_OUTPUT" | tr '\n' ' ' | cut -c1-800)
-            echo "::error title=Database migration failed::$MESSAGE"
-            exit "$MIGRATION_STATUS"
-          fi
+          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql; do
+            echo "=== 执行迁移: $MIGRATION ==="
+            set +e
+            MIGRATION_OUTPUT=$(docker exec -i travel-mysql \
+              sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 travel' \
+              < "sql/migrations/$MIGRATION" 2>&1)
+            MIGRATION_STATUS=$?
+            set -e
+            echo "$MIGRATION_OUTPUT"
+            if [ "$MIGRATION_STATUS" -ne 0 ]; then
+              MESSAGE=$(printf '%s' "$MIGRATION_OUTPUT" | tr '\n' ' ' | cut -c1-800)
+              echo "::error title=Database migration failed::$MESSAGE"
+              exit "$MIGRATION_STATUS"
+            fi
+          done
           # 用 stdin 管道传 SQL：-e "...'travel'..." 会被 sh -c 的单引号嵌套吃掉，
           # 变成 table_schema=travel（裸标识符）导致 Unknown column 报错、部署中断。
           COUNT=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='travel' AND table_name IN ('admin_accounts','auth_sessions','auth_login_audit');\n" \
             | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
           echo "登录权限表数量: $COUNT"
           test "$COUNT" = "3"
+          # 校验支付宝退款升级字段已落地
+          COLS=$(printf "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE table_schema='travel' AND ((table_name='payments' AND column_name IN ('payment_channel','trade_no')) OR (table_name='refund_records' AND column_name IN ('alipay_refund_no','alipay_trade_no')));\n" \
+            | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
+          echo "支付宝退款字段数量: $COLS"
+          test "$COLS" = "4"
 
       - name: 4. 校验配置并重建后端
         run: |

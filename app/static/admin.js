@@ -90,15 +90,19 @@ createApp({
         statusIdx: 3,
       },
       refunds: {
-        cols: ['退款单号', '商品', '状态', '申请金额', '核准金额', '申请时间', '操作'],
+        cols: ['退款单号', '商品', '状态', '申请金额', '核准金额', '退款渠道', '申请时间', '操作'],
         cell: [r => esc(r.no), r => esc(r.product || ('订单#' + r.orderId)),
           r => `<span class="bdg ${stCls(r.status)}">${esc(r.status)}</span>`,
-          r => '¥' + Number(r.requested || 0).toFixed(2), r => r.approved ? '¥' + Number(r.approved).toFixed(2) : '—', r => esc(r.requestedAt),
+          r => '¥' + Number(r.requested || 0).toFixed(2), r => r.approved ? '¥' + Number(r.approved).toFixed(2) : '—',
+          r => r.refundChannel === 'alipay_sandbox'
+            ? `<span title="${esc(r.alipayRefundNo || '')}" style="color:#1677ff">支付宝沙箱</span>`
+            : '<span style="color:#94a3b8">演示支付</span>',
+          r => esc(r.requestedAt),
           r => r.status === '待处理'
             ? `<button onclick="window.__refundDecision(${r.id},'approve')" style="background:#16a34a;color:#fff;border:0;border-radius:4px;padding:3px 8px;cursor:pointer;margin-right:4px">通过</button>` +
               `<button onclick="window.__refundDecision(${r.id},'reject')" style="background:#dc2626;color:#fff;border:0;border-radius:4px;padding:3px 8px;cursor:pointer">驳回</button>`
             : '—'],
-        plain: [r => r.no, r => r.product, r => r.status, r => r.requested, r => r.approved, r => r.requestedAt, r => ''],
+        plain: [r => r.no, r => r.product, r => r.status, r => r.requested, r => r.approved, r => r.refundChannel, r => r.requestedAt, r => ''],
         statusIdx: 2,
       },
       guides: {
@@ -310,7 +314,12 @@ createApp({
       }
       await loadRefunds();
       if (typeof loadOverview === 'function') await loadOverview();
-      alert(label + '成功：退款申请 #' + id);
+      let msg = label + '成功：退款申请 #' + id;
+      if (action === 'approve' && d && d.refundChannel === 'alipay_sandbox') {
+        msg += '\n支付宝沙箱退款已提交，退款单号：' + (d.alipayRefundNo || '') +
+               '\n支付宝交易号：' + (d.alipayTradeNo || '');
+      }
+      alert(msg);
     };
     async function loadGuides() {
       const d = await aapi('/guides?limit=200');

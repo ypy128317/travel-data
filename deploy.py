@@ -62,6 +62,7 @@ BUILD_FILES = [
     ("pyproject.toml", "pyproject.toml"),
     ("docker-compose.cloud.yml", "docker-compose.cloud.yml"),
     ("sql/migrations/auth_rbac_upgrade.sql", "sql/migrations/auth_rbac_upgrade.sql"),
+    ("sql/migrations/alipay_refund_upgrade.sql", "sql/migrations/alipay_refund_upgrade.sql"),
 ]
 
 SSH_OPTS = [
@@ -129,19 +130,21 @@ def rebuild_backend() -> bool:
 
 
 def migrate_auth_database() -> bool:
-    step("3/5 执行登录权限数据库升级")
-    r = ssh(
-        "cd /opt/travel-data && "
-        "docker compose -f docker-compose.cloud.yml exec -T mysql "
-        "sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" "
-        "--default-character-set=utf8mb4 travel' "
-        "< sql/migrations/auth_rbac_upgrade.sql",
-        capture=True,
-    )
-    if r.returncode != 0:
-        print("数据库升级失败：")
-        print((r.stderr or r.stdout or "").strip()[-2000:])
-        return False
+    step("3/5 执行数据库升级（登录权限 + 支付宝退款）")
+    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql"):
+        r = ssh(
+            "cd /opt/travel-data && "
+            "docker compose -f docker-compose.cloud.yml exec -T mysql "
+            "sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" "
+            "--default-character-set=utf8mb4 travel' "
+            f"< sql/migrations/{migration}",
+            capture=True,
+        )
+        if r.returncode != 0:
+            print(f"数据库升级失败（{migration}）：")
+            print((r.stderr or r.stdout or "").strip()[-2000:])
+            return False
+        print(f"  [OK] {migration}")
     verify = ssh(
         "cd /opt/travel-data && "
         "docker compose -f docker-compose.cloud.yml exec -T mysql "

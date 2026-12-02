@@ -10,10 +10,12 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import quote
 
+import httpx
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -90,6 +92,67 @@ def verify(params: dict[str, Any], signature: str, *, public_key: str | None = N
         return False
 
 
+def verify_raw(message: str, signature: str, *, public_key: str | None = None) -> bool:
+    """对同步 API 响应里原始 JSON 片段验签（不能用重序列化后的字符串）。"""
+    import base64
+
+    key = _load_public_key(public_key if public_key is not None else ALIPAY_PUBLIC_KEY)
+    try:
+        key.verify(
+            base64.b64decode(signature),
+            message.encode("utf-8"),
+            padding.PKCS1v15(),
+            hashes.SHA256(),
+        )
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _extract_response_object(raw: str, key: str) -> tuple[str, dict[str, Any]]:
+    """从同步响应 JSON 中取出某个对象的原始文本和解析结果。
+
+    支付宝同步响应验签要求使用返回的原始字节，重新 json.dumps 会因空格/转义变化导致验签失败。
+    """
+    marker = f'"{key}":'
+    idx = raw.find(marker)
+    if idx < 0:
+        raise bad_request(f"支付宝响应缺少 {key}")
+    start = raw.find("{", idx + len(marker))
+    if start < 0:
+        raise bad_request(f"支付宝响应 {key} 格式错误")
+    depth = 0
+    in_string = False
+    escaped = False
+    end = -1
+    for pos in range(start, len(raw)):
+        ch = raw[pos]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+            continue
+        if ch == '"':
+            in_string = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                end = pos + 1
+                break
+    if end < 0:
+        raise bad_request(f"支付宝响应 {key} 格式错误")
+    raw_object = raw[start:end]
+    try:
+        return raw_object, json.loads(raw_object)
+    except json.JSONDecodeError as exc:
+        raise bad_request(f"支付宝响应 {key} 解析失败：{exc}") from exc
+
+
 def _now_str() -> str:
     """支付宝要求时间格式 yyyy-MM-dd HH:mm:ss，用东八区。"""
     tz = timezone(timedelta(hours=8))
@@ -141,3 +204,75 @@ def build_page_pay_url(
     )
     base = gateway if gateway is not None else ALIPAY_GATEWAY
     return f"{base}?{query}"
+
+
+def trade_refund(
+    *,
+    payment_no: str,
+    refund_no: str,
+    amount: str,
+    reason: str = "用户申请退款",
+    app_id: str | None = None,
+    gateway: str | None = None,
+    now_str: str | None = None,
+    private_key: str | None = None,
+    public_key: str | None = None,
+    timeout: float = 20.0,
+) -> dict[str, Any]:
+    """调用 alipay.trade.refund 申请真实沙箱退款，返回支付宝退款结果。
+
+    - out_trade_no 用支付单号 payment_no（与发起支付时的 out_trade_no 一致）
+    - out_request_no 用本地退款单号 refund_no，保证重复审批时支付宝侧幂等
+    - 响应必须用原始 JSON 片段验签，验签失败直接拒绝，避免伪造成功回执
+    """
+    appid = app_id if app_id is not None else ALIPAY_APPID
+    if not appid:
+        raise bad_request("支付宝 APPID 未配置")
+
+    biz_content = {
+        "out_trade_no": payment_no,
+        "out_request_no": refund_no,
+        "refund_amount": f"{float(amount):.2f}",
+        "refund_reason": reason[:256] or "用户申请退款",
+    }
+    params: dict[str, Any] = {
+        "app_id": appid,
+        "method": "alipay.trade.refund",
+        "format": "JSON",
+        "charset": "utf-8",
+        "sign_type": "RSA2",
+        "timestamp": now_str or _now_str(),
+        "version": "1.0",
+        "biz_content": json.dumps(biz_content, ensure_ascii=False, separators=(",", ":")),
+    }
+    params["sign"] = sign(params, private_key=private_key)
+
+    base = gateway if gateway is not None else ALIPAY_GATEWAY
+    try:
+        response = httpx.post(base, data=params, timeout=timeout)
+    except httpx.HTTPError as exc:
+        raise bad_request(f"支付宝退款请求失败：{exc}") from exc
+
+    raw = response.text.strip()
+    raw_object, result = _extract_response_object(raw, "alipay_trade_refund_response")
+    response_sign = ""
+    try:
+        response_sign = json.loads(raw).get("sign", "")
+    except json.JSONDecodeError:
+        response_sign = ""
+    if not response_sign or not verify_raw(
+        raw_object, response_sign, public_key=public_key
+    ):
+        raise bad_request("支付宝退款响应验签失败")
+
+    if result.get("code") != "10000":
+        sub_code = result.get("sub_code") or ""
+        sub_msg = result.get("sub_msg") or result.get("msg") or "退款失败"
+        raise bad_request(f"支付宝退款失败：{sub_code} {sub_msg}".strip())
+
+    return {
+        "tradeNo": result.get("trade_no") or "",
+        "outTradeNo": result.get("out_trade_no") or payment_no,
+        "refundFee": float(result.get("refund_fee") or result.get("refund_amount") or amount),
+        "raw": result,
+    }

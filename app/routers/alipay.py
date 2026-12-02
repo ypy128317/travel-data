@@ -166,6 +166,13 @@ async def alipay_notify(request: Request) -> str:
         if payment["status_code"] in {"failed", "closed"}:
             raise conflict("支付单已是终态")
 
+        # 标记该单为真实沙箱支付：审批退款时据此决定是否调用支付宝退款 API
+        cursor.execute(
+            """UPDATE payments
+               SET payment_channel = 'alipay_sandbox', trade_no = %s, updated_at = %s
+               WHERE id = %s""",
+            (form.get("trade_no", ""), now, int(payment["id"])),
+        )
         _complete_successful_payment(cursor, int(payment["id"]), paid_at, now)
 
     return "success"
