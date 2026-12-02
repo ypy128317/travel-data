@@ -235,6 +235,8 @@ async function submitAuth(){
   AUTH.userId=r.data.user.userId;
   AUTH.nickname=r.data.user.nickname;
   saveAuth();
+  // 换账号登录：清掉上一个用户残留的城市/行程/订单/预约等旧状态，避免状态条串数据
+  if(String(CTX.userId)!==String(AUTH.userId))resetBizCtx();
   setCtx({userId:AUTH.userId});   // 全站业务身份切到登录用户
   renderAuthSlot();
   closeAuth();
@@ -245,6 +247,7 @@ async function doLogout(){
   await api('/api/auth/logout',{method:'POST'});
   AUTH.token='';AUTH.userId=null;AUTH.nickname='';
   saveAuth();renderAuthSlot();
+  resetBizCtx();  // 退出时清掉业务上下文，避免下一位登录者看到旧状态
   toast('已退出登录，当前为游客模式');
 }
 function toast(msg){
@@ -261,6 +264,15 @@ function setCtx(patch){
   saveCtx();renderCtxBar();syncUidInputs(currentUid());
   if(document.getElementById('panel-console')?.classList.contains('active'))renderConsoleCtx();
 }
+// 清空业务上下文：换账号 / 退出 / 手动重置时调用，避免上一次的旧状态一直显示
+function resetBizCtx(){
+  Object.assign(CTX,{city:'',cityId:null,plan:null,product:null,
+    orderId:null,amount:null,paymentNo:null,payMethod:null,paid:false,refundId:null,
+    bookingId:null,guideId:null,guideName:null});
+  try{trade={step:1,orderId:null,items:[],paymentNo:null,amount:null,preset:null};}catch(e){}
+  saveCtx();renderCtxBar();syncUidInputs(currentUid());
+}
+function clearCtx(){resetBizCtx();toast('状态条已清空，可以重新开始演示');}
 function ctxChip(k,v,goto){
   return `<span class="ctx-chip set" onclick="gotoCtx('${goto}')"><span class="ctx-k">${k}</span><b>${esc(v)}</b></span>`;
 }
@@ -275,7 +287,8 @@ function renderCtxBar(){
   if(CTX.guideName)chips.push(ctxChip('导游',CTX.guideName,'guides'));
   if(CTX.bookingId)chips.push(ctxChip('预约','#'+CTX.bookingId,'guides'));
   if(CTX.refundId)chips.push(ctxChip('退款','#'+CTX.refundId,'refund'));
-  bar.innerHTML=chips.join('<span class="ctx-sep">›</span>')+'<span class="ctx-hint">点击状态可跳转</span>';
+  bar.innerHTML=chips.join('<span class="ctx-sep">›</span>')+'<span class="ctx-hint">点击状态可跳转</span>'+
+    '<button class="ctx-clear" onclick="clearCtx()" title="清空所有状态，重新开始">清空</button>';
 }
 function gotoCtx(p){
   if(p==='trade'&&CTX.orderId){
