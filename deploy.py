@@ -32,6 +32,7 @@ FRONTEND_FILES = [
     ("app/static/admin.js", "static/admin.js"),
     ("app/static/guide.html", "static/guide.html"),
     ("app/static/guide.js", "static/guide.js"),
+    ("app/static/notify.js", "static/notify.js"),
 ]
 # 后端：打进镜像的 Python 源码（改动才需要重建）
 BACKEND_FILES = [
@@ -46,6 +47,8 @@ BACKEND_FILES = [
     ("app/routers/users.py", "app/routers/users.py"),
     ("app/routers/refunds.py", "app/routers/refunds.py"),
     ("app/routers/admin.py", "app/routers/admin.py"),
+    ("app/routers/notifications.py", "app/routers/notifications.py"),
+    ("app/notification_service.py", "app/notification_service.py"),
     ("app/guide_dispatch_service.py", "app/guide_dispatch_service.py"),
     ("app/guide_chat_service.py", "app/guide_chat_service.py"),
     ("app/dependencies.py", "app/dependencies.py"),
@@ -63,6 +66,7 @@ BUILD_FILES = [
     ("docker-compose.cloud.yml", "docker-compose.cloud.yml"),
     ("sql/migrations/auth_rbac_upgrade.sql", "sql/migrations/auth_rbac_upgrade.sql"),
     ("sql/migrations/alipay_refund_upgrade.sql", "sql/migrations/alipay_refund_upgrade.sql"),
+    ("sql/migrations/notification_upgrade.sql", "sql/migrations/notification_upgrade.sql"),
 ]
 
 SSH_OPTS = [
@@ -130,8 +134,8 @@ def rebuild_backend() -> bool:
 
 
 def migrate_auth_database() -> bool:
-    step("3/5 执行数据库升级（登录权限 + 支付宝退款）")
-    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql"):
+    step("3/5 执行数据库升级（登录权限 + 支付宝退款 + 通知中心）")
+    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql", "notification_upgrade.sql"):
         r = ssh(
             "cd /opt/travel-data && "
             "docker compose -f docker-compose.cloud.yml exec -T mysql "
@@ -161,6 +165,19 @@ def migrate_auth_database() -> bool:
         print((verify.stderr or verify.stdout or "").strip()[-2000:])
         return False
     print("登录权限表验证通过 ✓")
+    # 通知中心表校验
+    noti = ssh(
+        "cd /opt/travel-data && "
+        "docker compose -f docker-compose.cloud.yml exec -T mysql "
+        "sh -c 'mysql -uroot -p\"$MYSQL_ROOT_PASSWORD\" -N -e "
+        "\"SELECT COUNT(*) FROM information_schema.tables "
+        "WHERE table_schema='\\''travel'\\'' AND table_name='\\''notifications'\\'';\"'",
+        capture=True,
+    )
+    if (noti.stdout or "").strip() != "1":
+        print("通知中心表验证失败，迁移未生效")
+        return False
+    print("通知中心表验证通过 ✓")
     return True
 
 

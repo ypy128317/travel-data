@@ -93,6 +93,19 @@ createApp({
     }
     function go(m) { current.value = m; }
 
+    // 站内通知跳转：guide:work / guide:chat:{bookingId}
+    function openNotify(target) {
+      const t = String(target || '');
+      if (t.indexOf('guide:chat:') === 0) {
+        const bid = Number(t.split(':')[2]);
+        const b = bookings.value.find((x) => Number(x.bookingId || x.id) === bid);
+        go('work');
+        if (b) openChat(b); else loadAll();
+      } else if (t.indexOf('guide:') === 0) {
+        go(t.slice(6));
+      }
+    }
+
     async function loadAll() {
       const [bs, st] = await Promise.all([gapi('/bookings'), gapi('/stats')]);
       if (bs && bs.list) bookings.value = bs.list;
@@ -179,8 +192,16 @@ createApp({
     onMounted(async () => {
       if (sessionStorage.getItem(TOKEN_KEY)) {
         const me = await gapi('/me');
-        if (me && me.guideId) { guide.value = me; logged.value = true; await loadAll(); startChatUnreadPolling(); }
-        else sessionStorage.removeItem(TOKEN_KEY);
+        if (me && me.guideId) {
+          guide.value = me; logged.value = true; await loadAll(); startChatUnreadPolling();
+          if (typeof window.initNotifyBell === 'function') {
+            window.initNotifyBell({
+              theme: 'dark',
+              token: () => sessionStorage.getItem(TOKEN_KEY) || '',
+              onOpen: (target) => openNotify(target),
+            });
+          }
+        } else sessionStorage.removeItem(TOKEN_KEY);
       }
     });
     onBeforeUnmount(() => { clearInterval(chatTimer); clearInterval(unreadTimer); });

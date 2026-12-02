@@ -20,6 +20,7 @@ from .routers import (
     guide_chat,
     guide_portal,
     guides,
+    notifications,
     orders,
     products,
     refunds,
@@ -43,6 +44,7 @@ app.include_router(guide_portal.router)
 app.include_router(guide_chat.router)
 app.include_router(admin.router)
 app.include_router(auth.router)
+app.include_router(notifications.router)
 
 
 

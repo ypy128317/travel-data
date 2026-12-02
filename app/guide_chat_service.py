@@ -263,6 +263,35 @@ def send_message(
         (now, now, conversation["id"]),
     )
     _mark_read(cursor, int(conversation["id"]), actor_role, now)
+    # 站内通知：消息发给对端（游客<->导游），对端无需停留在聊天页也能看到提醒
+    from .notification_service import notify
+
+    excerpt = text[:60] + ("…" if len(text) > 60 else "")
+    if actor_role == "customer":
+        if booking.get("guide_id"):
+            notify(
+                cursor,
+                recipient_type="guide",
+                recipient_id=int(booking["guide_id"]),
+                type_code="chat_message",
+                title="💬 游客发来新消息",
+                body=excerpt,
+                target_url=f"guide:chat:{booking['id']}",
+                ref_id=int(booking["id"]),
+                now=now,
+            )
+    elif actor_role == "guide":
+        notify(
+            cursor,
+            recipient_type="user",
+            recipient_id=int(booking["user_id"]),
+            type_code="chat_message",
+            title="💬 导游发来新消息",
+            body=excerpt,
+            target_url=f"#guide-chat:{booking['id']}",
+            ref_id=int(booking["id"]),
+            now=now,
+        )
     cursor.execute("SELECT * FROM guide_messages WHERE id = %s", (message_id,))
     row = cursor.fetchone()
     if row is None:

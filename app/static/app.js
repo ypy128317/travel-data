@@ -2614,3 +2614,22 @@ function spotPhoto(name,city,type){
   return imgs[pick]||imgs[group[0]]||'';
 }
 
+
+/* ==================== 站内通知铃铛 ==================== */
+(function initNoti(){
+  if(typeof window.initNotifyBell!=='function') return;
+  window.initNotifyBell({
+    theme:'light',
+    token:()=>authToken(),
+    onOpen:(target)=>{
+      const t=String(target||'');
+      if(t.indexOf('#')===0){
+        const panel=t.slice(1).split(':')[0];
+        if(typeof switchPanel==='function') switchPanel(panel);
+        if(panel==='guides'&&t.indexOf(':')>0&&typeof window.openGuideChat==='function'){
+          const bid=Number(t.split(':')[1]); if(bid) window.openGuideChat(bid);
+        }
+      }
+    }
+  });
+})();

@@ -362,6 +362,16 @@ createApp({
       if (!me.ok) return;
       sessionStorage.setItem(USER_KEY, me.displayName || me.username || '管理员');
       enter();
+      if (typeof window.initNotifyBell === 'function') {
+        window.initNotifyBell({
+          theme: 'dark',
+          token: () => sessionStorage.getItem(TOKEN_KEY) || '',
+          onOpen: (target) => {
+            const t = String(target || '');
+            if (t.indexOf('admin:') === 0) go(t.slice(6));
+          },
+        });
+      }
     });
 
     return {

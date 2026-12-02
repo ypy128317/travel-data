@@ -676,6 +676,24 @@ def approve_refund_request(
                 now,
             )
 
+        # 站内通知：审批结果回传游客
+        from ..notification_service import notify
+
+        notify(
+            cursor,
+            recipient_type="user",
+            recipient_id=int(req["user_id"]),
+            type_code="refund_result",
+            title="✅ 退款申请已通过",
+            body=(
+                f"订单 #{req['order_id']} 退款 ¥{approved:.2f} 已通过审批"
+                + ("，款项将原路退回" if alipay_result else "，请留意后续到账")
+            ),
+            target_url="#refund",
+            ref_id=int(refund_request_id),
+            now=now,
+        )
+
     return {
         "refundRequestId": refund_request_id,
         "refundNo": refund_no,
@@ -705,7 +723,7 @@ def reject_refund_request(
     now = local_now()
     with db_cursor() as (_, cursor):
         cursor.execute(
-            "SELECT id, status_code FROM refund_requests WHERE id = %s FOR UPDATE",
+            "SELECT id, status_code, user_id FROM refund_requests WHERE id = %s FOR UPDATE",
             (refund_request_id,),
         )
         row = cursor.fetchone()
@@ -718,6 +736,19 @@ def reject_refund_request(
                SET status_code = 'rejected', approved_amount = 0,
                    processed_at = %s, updated_at = %s WHERE id = %s""",
             (now, now, refund_request_id),
+        )
+        from ..notification_service import notify
+
+        notify(
+            cursor,
+            recipient_type="user",
+            recipient_id=int(row["user_id"]),
+            type_code="refund_result",
+            title="⚠️ 退款申请未通过",
+            body=(body.note or "管理员驳回了本次退款申请，如有疑问请联系客服")[:200],
+            target_url="#refund",
+            ref_id=int(refund_request_id),
+            now=now,
         )
     return {
         "refundRequestId": refund_request_id,

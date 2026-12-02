@@ -312,6 +312,25 @@ def _create_task_batch(
         now,
         note=f"第 {round_no} 轮派单，候选导游 {', '.join(map(str, guide_ids))}",
     )
+    # 站内通知：每位候选导游工作台立即出现待接单提醒，无需手动刷新
+    from .notification_service import notify
+
+    service_date = str(booking.get("service_date") or "")
+    for guide_id in guide_ids:
+        notify(
+            cursor,
+            recipient_type="guide",
+            recipient_id=guide_id,
+            type_code="dispatch",
+            title="🔔 新派单待接单",
+            body=(
+                f"{booking.get('product_name') or '导游服务'} · "
+                f"{service_date} · {booking.get('days') or 1} 天，请在 2 小时内接单"
+            ),
+            target_url="guide:work",
+            ref_id=int(booking["id"]),
+            now=now,
+        )
     return tasks
 
 
@@ -616,11 +635,24 @@ def accept_dispatch(
         note=final_reply,
     )
     from .guide_chat_service import add_system_message
+    from .notification_service import notify
 
     add_system_message(
         cursor,
         booking_id,
         f"导游已接单：{final_reply}",
+    )
+    # 站内通知：下单游客收到接单结果
+    notify(
+        cursor,
+        recipient_type="user",
+        recipient_id=int(booking["user_id"]),
+        type_code="dispatch_result",
+        title="✅ 导游已接单",
+        body=f"{booking.get('product_name') or '导游服务'}：{final_reply}",
+        target_url="#guides",
+        ref_id=int(booking_id),
+        now=now,
     )
     cursor.execute("SELECT * FROM guide_bookings WHERE id = %s", (booking_id,))
     accepted = cursor.fetchone()

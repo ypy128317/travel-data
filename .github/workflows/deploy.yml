@@ -77,11 +77,11 @@ jobs:
           echo "=== 静态目录 ==="
           ls -l /opt/travel-data/static/
 
-      - name: 3. 执行数据库升级（登录权限 + 支付宝退款）
+      - name: 3. 执行数据库升级（登录权限 + 支付宝退款 + 通知中心）
         run: |
           set -e
           cd /opt/travel-data
-          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql; do
+          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql notification_upgrade.sql; do
             echo "=== 执行迁移: $MIGRATION ==="
             set +e
             MIGRATION_OUTPUT=$(docker exec -i travel-mysql \
@@ -107,6 +107,11 @@ jobs:
             | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
           echo "支付宝退款字段数量: $COLS"
           test "$COLS" = "4"
+          # 校验通知中心表已落地
+          NOTI=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='travel' AND table_name='notifications';\n" \
+            | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
+          echo "通知中心表数量: $NOTI"
+          test "$NOTI" = "1"
 
       - name: 4. 校验配置并重建后端
         run: |

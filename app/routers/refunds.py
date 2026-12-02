@@ -96,6 +96,20 @@ def create_refund_request(
             (make_no("RR"), order_id, item_id, current_user_id, body.requestedAmount, now, now, now),
         )
         refund_request_id = cursor.lastrowid
+        # 站内通知：管理员后台退款管理立即出现待审批提醒
+        from ..notification_service import notify
+
+        notify(
+            cursor,
+            recipient_type="admin",
+            recipient_id=0,
+            type_code="refund_request",
+            title="💰 新的退款申请待审批",
+            body=f"订单 #{order_id} 申请退款 ¥{float(body.requestedAmount):.2f}，请及时处理",
+            target_url="admin:refunds",
+            ref_id=int(refund_request_id),
+            now=now,
+        )
     row = fetch_one(
         """
         SELECT id, refund_request_no, order_id, order_item_id, requested_amount, status_code, requested_at
@@ -210,6 +224,24 @@ def create_refund_all(
                 "requestedAmount": money(remaining),
                 "statusCode": "pending",
             })
+    if created:
+        # 站内通知：整单退款合并成一条，避免管理员后台被多条明细刷屏
+        from ..notification_service import notify
+
+        notify(
+            cursor,
+            recipient_type="admin",
+            recipient_id=0,
+            type_code="refund_request",
+            title="💰 新的整单退款申请待审批",
+            body=(
+                f"订单 #{order_id} 整单退款 ¥{float(total_new):.2f}"
+                f"（{len(created)} 项明细），请及时处理"
+            ),
+            target_url="admin:refunds",
+            ref_id=int(order_id),
+            now=now,
+        )
     return {
         "orderId": order_id,
         "orderItemCount": len(items),

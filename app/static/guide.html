@@ -200,7 +200,7 @@
     <div class="main">
       <div class="topbar">
         <h2>{{ pageTitle }}</h2>
-        <div class="who"><span class="badge"><span class="dot"></span>接单中</span>
+        <div class="who"><span id="noti-slot"></span><span class="badge"><span class="dot"></span>接单中</span>
           <button class="refresh" @click="loadAll">🔄 刷新</button></div>
       </div>
       <div class="content">
@@ -323,6 +323,7 @@
     </div>
   </div>
 </div>
-<script src="/guide.js?v=20261201chat"></script>
+<script src="/notify.js?v=20261202notify"></script>
+<script src="/guide.js?v=20261202notify"></script>
 </body>
 </html>
