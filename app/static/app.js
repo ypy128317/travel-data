@@ -1500,12 +1500,18 @@ async function aiGeneratePlan(){
 /* 选一个适合讲解的景点名：优先当天的主题标题，过滤掉酒店/房型这类非景点 */
 function pickGuideSpot(day,city){
   const bad=/酒店|大床房|双床房|房型|客栈|民宿|迎宾馆|宾馆|度假村|套房|标间/;
-  let t=String(day&&day.title||'').replace(/^第?\s*\d+\s*天[\s:：·—\-]*/,'').trim();
-  if(t&&!bad.test(t)) return t;
-  const r=(day&&day.recommendations||[]).map(x=>x&&x.name).find(n=>n&&!bad.test(n));
-  if(r) return String(r).split('-')[0].trim();
+  // 优先用行程里的真实景点商品（type=scenic），不要用"江城印象"这类诗意标题当景点名
+  const scenic=(day&&day.recommendations||[])
+    .filter(x=>x&&/scenic|景点|attraction/i.test(String(x.type||'')))
+    .map(x=>x.name).find(n=>n&&!bad.test(n));
+  if(scenic) return String(scenic).split(/[（(-]/)[0].trim();
+  // 再从当天安排里抓具体景点名（博物馆/公园/楼/湖/街等）
   const slot=[day&&day.morning,day&&day.afternoon,day&&day.evening].filter(Boolean).join(' ');
-  return t||slot.slice(0,14)||city||'景点';
+  const m=slot.match(/[\u4e00-\u9fa5A-Za-z0-9]{2,14}(?:博物馆|美术馆|艺术馆|纪念馆|公园|景区|古镇|黄鹤楼|长江大桥|步行街|老街|广场|水族馆|海底世界|乐园|寺庙|古塔|沙滩|海湾|湖|山)/);
+  if(m){const s=m[0].replace(/^(前往|参观|游览|去|到|上午|下午|晚上|抵达)+/,'');if(s&&!bad.test(s))return s;}
+  const t=String(day&&day.title||'').replace(/^第?\s*\d+\s*天[\s:：·—\-]*/,'').trim();
+  if(t&&!bad.test(t)) return t;
+  return slot.slice(0,14)||city||'景点';
 }
 function renderAIPlan(d){
   const box=document.getElementById('ai-result');
@@ -1620,7 +1626,8 @@ function renderAIPlan(d){
     const hero=photo?`<img class="ai-day-photo" src="${photo}" alt="${esc(day.title||'')}" loading="lazy">`:'';
     const isChanged=changedSet.has(day.day)||changedSet.has(Number(day.day));
     const guideSpot=pickGuideSpot(day,d.city);
-    html+=`<div class="ai-day${isChanged?' day-changed':''}"><h3>📅 ${esc(day.title||('第'+day.day+'天'))}${isChanged?'<span class="change-flag">已调整</span>':''}<button class="guide-mini" style="margin-left:auto" onclick="openGuide('${esc(guideSpot)}','${esc(d.city||'')}')">🎧 讲讲这天</button></h3>${hero}
+    const guideDayCtx=[day.morning,day.afternoon,day.evening].filter(Boolean).join(' / ');
+    html+=`<div class="ai-day${isChanged?' day-changed':''}"><h3>📅 ${esc(day.title||('第'+day.day+'天'))}${isChanged?'<span class="change-flag">已调整</span>':''}<button class="guide-mini" style="margin-left:auto" onclick="openGuide('${esc(guideSpot)}','${esc(d.city||'')}','${encodeURIComponent(guideDayCtx)}')">🎧 讲讲这天</button></h3>${hero}
       <div class="slot"><b>上午</b>${esc(day.morning||'自由活动')}</div>
       <div class="slot"><b>下午</b>${esc(day.afternoon||'')}</div>
       <div class="slot"><b>晚上</b>${esc(day.evening||'')}</div>
@@ -1759,10 +1766,10 @@ function quickRefine(text){
 
 /* ==================== AI 随行导游（景点讲解） ==================== */
 let guideBusy=false;
-let guideCtx={spot:'',city:'',history:[]};
-function openGuide(spot,city){
+let guideCtx={spot:'',city:'',history:[],context:''};
+function openGuide(spot,city,ctx){
   if(!spot)return;
-  guideCtx={spot,city:city||'',history:[]};
+  guideCtx={spot,city:city||'',history:[],context:ctx?decodeURIComponent(ctx):''};
   const mask=document.getElementById('guide-mask');
   const drawer=document.getElementById('guide-drawer');
   const body=document.getElementById('guide-body');
@@ -1798,7 +1805,7 @@ async function guideCall(question){
   try{
     const r=await api('/api/ai/guide',{method:'POST',body:{
       spot:guideCtx.spot,city:guideCtx.city,question:question||'',
-      history:guideCtx.history
+      history:guideCtx.history,context:guideCtx.context||''
     }});
     const ans=r.data?.ok?r.data.answer:('讲解暂时不可用：'+(r.data?.answer||'未知错误'));
     guideCtx.sources=r.data?.kb_sources||[];

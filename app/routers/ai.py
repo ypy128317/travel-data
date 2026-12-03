@@ -900,6 +900,7 @@ class GuideRequest(BaseModel):
     city: str = Field(default="", description="城市名")
     question: str = Field(default="", description="追问；为空则是首次讲解")
     history: list[dict[str, str]] = Field(default_factory=list, description="对话历史")
+    context: str = Field(default="", description="当天行程安排原文，供知识库未覆盖城市时讲解")
 
 
 GUIDE_SYSTEM_PROMPT = """你是景区的 AI 随行导游"小云"，正在给站在景点前的游客做现场讲解。
@@ -916,11 +917,15 @@ async def ai_guide(req: GuideRequest) -> dict[str, Any]:
         return {"ok": False, "answer": "未配置 AI Key，无法提供随行讲解。", "ai_powered": False}
     kb_text = ""
     sources: list[dict[str, Any]] = []
-    city = _kb_city(req.city) if req.city else None
+    city_raw = (req.city or "").strip()
+    city = _kb_city(city_raw) if city_raw else None
     query = f"{req.spot} {req.spot} 景点 介绍 特色"
     try:
-        hits = KB.search(query, city=city, top_k=4)
-        if not hits:  # 城市过滤没命中就全库按景点名找
+        # 明确给了城市但知识库没收录（如武汉）→ 不查全库，避免拿杭州/三亚攻略冒充。
+        # 只有完全没给城市时，才按景点名全库检索。
+        if city_raw:
+            hits = KB.search(query, city=city, top_k=4) if city else []
+        else:
             hits = KB.search(query, top_k=4)
         for h in hits:
             kb_text += f"【{h['contentType']}｜{h['title']}｜出处:{h['source']}】\n{h['text']}\n\n"
@@ -928,7 +933,19 @@ async def ai_guide(req: GuideRequest) -> dict[str, Any]:
     except Exception:
         pass
     system = GUIDE_SYSTEM_PROMPT
-    system += ("\n\n【景点资料】\n" + kb_text) if kb_text else "\n\n（知识库暂无该景点资料，请用通用常识做简短介绍，并提醒游客资料有限。）"
+    if kb_text:
+        system += "\n\n【景点资料】\n" + kb_text
+    elif city_raw:
+        system += (
+            f"\n\n【资料情况】本站旅游攻略暂未收录「{city_raw}」的内容，知识库里没有这个城市的可靠资料。"
+            "请基于通用旅游常识和下面提供的【当天行程安排】做简短讲解，开头明确说明"
+            "「本站暂无该城市攻略，以下为通用讲解」。严禁引用、暗示或对比"
+            "杭州、三亚、厦门、成都、张家界、云南等其它城市的具体景点。"
+        )
+    else:
+        system += "\n\n（知识库暂无该景点资料，请用通用常识做简短介绍，并提醒游客资料有限。）"
+    if (req.context or "").strip():
+        system += "\n\n【当天行程安排（本次行程原文，讲解要围绕它）】\n" + req.context.strip()
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for h in (req.history or [])[-6:]:
         if h.get("content"):
