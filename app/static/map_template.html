@@ -580,18 +580,31 @@ function geocode(address,city){
     }catch(e){resolve(null);}
   });
 }
+/* 直线距离（Haversine），路线规划失败时用于估算，不能显示 0 */
+function straightDistance(a,b){
+  const R=6371000,rad=x=>x*Math.PI/180;
+  const dLat=rad(b.lat-a.lat),dLng=rad(b.lng-a.lng);
+  const s=Math.sin(dLat/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dLng/2)**2;
+  return 2*R*Math.asin(Math.min(1,Math.sqrt(s)));
+}
 function fetchRoute(from,to,travel){
   return new Promise(resolve=>{
     try{
-      const svc=travel==='walk'?new AMap.Walking({}):new AMap.Driving({policy:AMap.DrivingPolicy.LEAST_TIME});
+      const opts={};
+      if(travel!=='walk'&&typeof AMap.DrivingPolicy!=='undefined')opts.policy=AMap.DrivingPolicy.LEAST_TIME;
+      const svc=travel==='walk'?new AMap.Walking(opts):new AMap.Driving(opts);
+      let done=false;
+      const timer=setTimeout(()=>{if(!done){done=true;resolve({error:'路线请求超时'});}},8000);
       svc.get(pair(from),pair(to),(status,result)=>{
+        if(done)return;done=true;clearTimeout(timer);
         if(status==='complete'&&result&&result.routes&&result.routes[0]){
           const r=result.routes[0],path=[];
           (r.steps||[]).forEach(s=>{(s.path||[]).forEach(p=>path.push({lat:p.lat,lng:p.lng}));});
-          resolve(path.length?{path,distance:Number(r.distance||0),duration:Number(r.duration||0)}:null);
-        }else resolve(null);
+          if(!path.length&&Array.isArray(r.path))r.path.forEach(p=>path.push({lat:p.lat,lng:p.lng}));
+          resolve(path.length?{path,distance:Number(r.distance||0),duration:Number(r.duration||0)}:{error:'路线返回为空'});
+        }else resolve({error:(result&&result.info)||status||'路线规划失败'});
       });
-    }catch(e){resolve(null);}
+    }catch(e){resolve({error:e.message||'路线服务异常'});}
   });
 }
 async function geocodeCached(name,city){
@@ -665,12 +678,16 @@ async function draw(){
   poiCenter={lat:pts[pts.length-1].lat,lng:pts[pts.length-1].lng};
   $('poi-hint').textContent='以「'+pts[pts.length-1].name+'」为中心 · 半径 3 km';
   const svcTravel=travel;
-  let legs=[]; let realRoute=0,totalDist=0,totalDur=0;
+  let legs=[]; let realRoute=0,totalDist=0,totalDur=0,straightMeters=0;
   for(let i=0;i<pts.length-1;i++){
     const seg=await routeCached(pts[i],pts[i+1],svcTravel);
     if(seg&&seg.path&&seg.path.length){legs=legs.concat(seg.path);realRoute++;totalDist+=seg.distance;totalDur+=seg.duration;}
-    else legs.push({lat:pts[i].lat,lng:pts[i].lng},{lat:pts[i+1].lat,lng:pts[i+1].lng});
+    else{
+      legs.push({lat:pts[i].lat,lng:pts[i].lng},{lat:pts[i+1].lat,lng:pts[i+1].lng});
+      straightMeters+=straightDistance(pts[i],pts[i+1]);
+    }
   }
+  if(realRoute<pts.length-1&&straightMeters>0){totalDist+=straightMeters*1.3;totalDur+=straightMeters*1.3/1000/30*3600;}
   if(legs.length){
     lineLayer=new AMap.Polyline(Object.assign({path:legs.map(pair)},polyStyle(realRoute?'#2563eb':'#7c3aed',!realRoute)));
     map.add(lineLayer);
@@ -827,12 +844,22 @@ async function computeDayRoute(i){
   const legs=[];
   for(let k=0;k<pts.length-1;k++)legs.push({a:pts[k],b:pts[k+1]});
   const rs=await mapLimit(legs,3,l=>routeCached(l.a,l.b,'car'));
-  const path=[];let distance=0,duration=0,failed=0;
-  rs.forEach(r=>{
+  const path=[];let distance=0,duration=0,failed=0,straightMeters=0,firstReason='';
+  rs.forEach((r,k)=>{
     if(r&&r.path&&r.path.length){r.path.forEach(p=>path.push(p));distance+=r.distance;duration+=r.duration;}
-    else failed++;
+    else{
+      failed++;
+      straightMeters+=straightDistance(legs[k].a,legs[k].b);
+      if(!firstReason&&r&&r.error)firstReason=r.error;
+    }
   });
-  dayRouteInfo[i]={distance,duration,path,failed};
+  // 路线规划失败时按直线×1.3 路网系数估算，平均 30 km/h，绝不显示 0
+  if(failed&&straightMeters>0){
+    const road=straightMeters*1.3;
+    distance+=road;
+    duration+=road/1000/30*3600;
+  }
+  dayRouteInfo[i]={distance,duration,path,failed,reason:firstReason};
   return dayRouteInfo[i];
 }
 async function computeAllDayRoutes(){
@@ -841,13 +868,14 @@ async function computeAllDayRoutes(){
   let totalDist=0,totalDur=0,failed=0;
   days.forEach((_,i)=>{const r=dayRouteInfo[i]||{};totalDist+=r.distance||0;totalDur+=r.duration||0;failed+=r.failed||0;});
   const total=$('route-total');
-  if(total)total.textContent='🚗 全程 '+fmtDistance(totalDist)+' · 约 '+fmtDuration(totalDur)+(failed?' · '+failed+' 段直线兜底':'');
+  if(total)total.textContent='🚗 全程 '+fmtDistance(totalDist)+' · 约 '+fmtDuration(totalDur)+(failed?' · '+failed+' 段直线估算':'');
   days.forEach((d,i)=>{
     const r=dayRouteInfo[i]||{};
     const el=document.querySelector('#timeline .route-stat[data-day="'+(i+1)+'"]');
     if(el){
       el.style.display='';
-      el.textContent='🚗 '+d.spots.length+' 个点 · '+fmtDistance(r.distance||0)+' · 约 '+fmtDuration(r.duration||0)+(r.failed?' · ⚠ '+r.failed+' 段直线兜底':'');
+      el.textContent='🚗 '+d.spots.length+' 个点 · '+fmtDistance(r.distance||0)+' · 约 '+fmtDuration(r.duration||0)+(r.failed?' · ⚠ '+r.failed+' 段直线估算':'');
+      if(r.reason)el.title='路线规划失败原因：'+r.reason+'（距离按时直线×1.3估算）';
       el.classList.toggle('warn',!!r.failed);
     }
   });

@@ -119,7 +119,8 @@ AMAP_SECURITY_CODE=你的安全密钥</pre><p>保存后重启服务，再访问�
         )
     html = (STATIC_DIR / "map_template.html").read_text(encoding="utf-8")
     html = html.replace("__AMAP_KEY__", AMAP_KEY).replace("__AMAP_SECURITY_CODE__", AMAP_SECURITY_CODE)
-    return HTMLResponse(html)
+    # 地图页改动频繁，禁止浏览器缓存，避免用户看到旧版（如距离仍显示 0）
+    return HTMLResponse(html, headers={"Cache-Control": "no-store, no-cache, must-revalidate"})
 
 
 @app.get("/api/meta/overview", tags=["meta"], include_in_schema=False)
