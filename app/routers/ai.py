@@ -355,9 +355,10 @@ def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, 
     # 景点（票种级）：每个票种取未来可售最低价
     scenics = fetch_all(
         """
-        SELECT t.id AS refId, CONCAT(s.scenic_name,'-',t.ticket_type_name) AS name,
+        SELECT t.id AS refId, s.id AS scenicSpotId,
+               CONCAT(s.scenic_name,'-',t.ticket_type_name) AS name,
                lp.price AS price, s.rating_code AS rating,
-               s.tag_payload, s.address
+               s.tag_payload, s.address, s.latitude, s.longitude
         FROM scenic_ticket_types t
         JOIN scenic_spots s ON s.id=t.scenic_spot_id AND s.status_code='active'
         JOIN (
@@ -378,6 +379,10 @@ def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, 
                 "price": float(s["price"]), "rating": s.get("rating"),
                 "tags": _as_list(s.get("tag_payload")), "address": s.get("address"),
                 "type": "scenic",
+                # 地图打点用真实数据库坐标，避免靠城市硬编码/地理编码猜位置
+                "scenicSpotId": s.get("scenicSpotId"),
+                "latitude": float(s["latitude"]) if s.get("latitude") is not None else None,
+                "longitude": float(s["longitude"]) if s.get("longitude") is not None else None,
             }
         )
     # 接送服务
@@ -585,7 +590,8 @@ SYSTEM_PROMPT = """你是一位专业旅游规划师。基于我提供的真实�
   "summary": "一句话行程概述，60字以内",
   "days_plan": [
     {"day":1,"title":"第1天主题","morning":"上午安排","afternoon":"下午安排","evening":"晚上安排",
-     "recommendations":[{"refId":商品ID,"name":"商品名","type":"hotel/scenic/transfer","price":数字}]}
+     "recommendations":[{"refId":商品ID,"name":"商品名","type":"hotel/scenic/transfer","price":数字,
+       "scenicSpotId":景点ID,"latitude":纬度,"longitude":经度}]}
   ],
   "hotels":[{"refId":商品ID,"name":"酒店名","type":"hotel","price":数字}],
   "estimated_cost": 预估总花费数字,
@@ -610,6 +616,7 @@ SYSTEM_PROMPT = """你是一位专业旅游规划师。基于我提供的真实�
    识别出的需求必须真正体现在 days_plan 的安排里（adjusted 要与行程一致），不能只说不做。
 1. 我会提供两类素材：【平台商品】(含可下单的 refId/价格) 和【旅游攻略知识】(景点特色、线路安排、交通美食等经验)。
 2. recommendations 和 hotels 中的 refId、name、price 必须来自【平台商品】，不得编造；若某类商品为空则给空数组。
+2b. recommendations 中 type=scenic 的商品必须原样带上平台商品里的 scenicSpotId、latitude、longitude，不要编造或估算坐标；地图要用这些真实坐标打点。
 3. 每天的具体安排、游览顺序、体验亮点、注意事项，要充分吸收【旅游攻略知识】，让行程有理有据、有画面感。
 4. references 填写你实际参考过的攻略出处（就是【】里"出处:"后的文件名），没有则空数组。
 5. 控制总费用尽量不超过预算，结合用户偏好。
@@ -983,7 +990,8 @@ GROUP_SYSTEM_PROMPT = """你是一位擅长协调多人出行诉求的专业旅�
   "summary": "一句话行程概述，60字以内，体现这是多人折中方案",
   "days_plan": [
     {"day":1,"title":"第1天主题","morning":"上午安排","afternoon":"下午安排","evening":"晚上安排",
-     "recommendations":[{"refId":商品ID,"name":"商品名","type":"hotel/scenic/transfer","price":数字}]}
+     "recommendations":[{"refId":商品ID,"name":"商品名","type":"hotel/scenic/transfer","price":数字,
+       "scenicSpotId":景点ID,"latitude":纬度,"longitude":经度}]}
   ],
   "hotels":[{"refId":商品ID,"name":"酒店名","type":"hotel","price":数字}],
   "estimated_cost": 预估总花费数字,
@@ -1000,6 +1008,7 @@ GROUP_SYSTEM_PROMPT = """你是一位擅长协调多人出行诉求的专业旅�
 1. 找出大家的共同点写进 consensus；对冲突的诉求用「分时段满足」「分组活动后汇合」「用相近体验替代」等手法折中，尽量让每个人的核心诉求都被照顾到。
 2. 【实时数据优先】若提供了【实时天气数据】，必须遵守雨天/恶劣天气调整指令，把恶劣天气当天的户外景点换成室内备选，并在安排或 tips 中说明。
 3. recommendations 和 hotels 中的 refId、name、price 必须来自【平台商品】，不得编造；某类商品为空则给空数组。
+3b. recommendations 中 type=scenic 的商品必须原样带上平台商品里的 scenicSpotId、latitude、longitude，不要编造或估算坐标；地图要用这些真实坐标打点。
 4. 每天的具体安排要吸收【旅游攻略知识】，让行程有理有据、有画面感；references 填实际参考的攻略出处。
 5. 控制总费用尽量不超过预算，尤其照顾提出预算诉求的成员。
 6. 只输出纯 JSON。

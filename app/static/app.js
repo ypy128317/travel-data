@@ -2314,19 +2314,20 @@ function openMapWith(city,spots){
   pendingPlan=null;
   const params='city='+encodeURIComponent(city||'')+'&spots='+encodeURIComponent(spots||'');
   const frame=document.getElementById('map-frame');
-  if(frame){switchPanel('map');frame.src='/map#'+params;}
+  if(frame){switchPanel('map');frame.dataset.ready='0';frame.src='/map#'+params;}
   else window.open('/map#'+params,'_blank');
 }
 function sendPlanToMap(spots,city){
-  const c=(['三亚','云南','厦门','张家界','成都','杭州'].includes(city))?city:'三亚';
-  openMapWith(c,(spots||[]).join(','));
+  // 不再把未收录城市默认塞成三亚：地图页会用高德地理编码定位，并明确提示未收录
+  openMapWith(city||'',(spots||[]).join(','));
 }
 /* ===== AI 行程 × 地图：把完整行程对象推送进 iframe ===== */
 let pendingPlan=null;
 function pushPlanToFrame(){
   const f=document.getElementById('map-frame');
   if(f&&f.contentWindow&&pendingPlan){
-    f.contentWindow.postMessage({type:'ai-plan',plan:pendingPlan},'*');
+    // 只发给同源 iframe，不用 '*'
+    f.contentWindow.postMessage({type:'ai-plan',plan:pendingPlan},location.origin);
   }
 }
 function openPlanOnMap(){
@@ -2334,13 +2335,24 @@ function openPlanOnMap(){
   if(!d||!d.days_plan){alert('请先生成一份 AI 行程');return;}
   pendingPlan=Object.assign({},d,{_uid:Date.now()+'_'+Math.random().toString(36).slice(2,7)});
   switchPanel('map');
-  // iframe 可能尚未 ready，延迟多发几次（地图页对同一 _uid 幂等）
-  [180,600,1200].forEach(t=>setTimeout(pushPlanToFrame,t));
+  // iframe 已 ready 就只推一次；否则等 map-ready 回执再推，不再靠多次延迟
+  const f=document.getElementById('map-frame');
+  if(f&&f.dataset.ready==='1')pushPlanToFrame();
 }
-// 地图页 load 完成会回报 map-ready；同时响应「回 AI 行程助手」
+// 地图页 load 完成回报 map-ready；成功后回执 plan-ack，父页清掉待推送
 window.addEventListener('message',e=>{
+  if(e.origin!==location.origin)return;
+  const f=document.getElementById('map-frame');
+  if(f&&e.source!==f.contentWindow)return;
   const d=e.data||{};
-  if(d.type==='map-ready'&&pendingPlan)pushPlanToFrame();
+  if(d.type==='map-ready'){
+    if(f)f.dataset.ready='1';
+    if(pendingPlan)pushPlanToFrame();
+  }
+  else if(d.type==='plan-ack'){
+    const uid=pendingPlan&&pendingPlan._uid;
+    if(!uid||d.uid===uid)pendingPlan=null;
+  }
   else if(d.type==='goto-ai')switchPanel('ai');
 });
 
