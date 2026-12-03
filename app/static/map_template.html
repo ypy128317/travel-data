@@ -589,22 +589,28 @@ function straightDistance(a,b){
 }
 function fetchRoute(from,to,travel){
   return new Promise(resolve=>{
+    let done=false;
+    const finish=v=>{if(!done){done=true;clearTimeout(timer);resolve(v);}};
+    const timer=setTimeout(()=>finish({error:'路线请求超时'}),8000);
     try{
-      const opts={};
-      if(travel!=='walk'&&typeof AMap.DrivingPolicy!=='undefined')opts.policy=AMap.DrivingPolicy.LEAST_TIME;
-      const svc=travel==='walk'?new AMap.Walking(opts):new AMap.Driving(opts);
-      let done=false;
-      const timer=setTimeout(()=>{if(!done){done=true;resolve({error:'路线请求超时'});}},8000);
-      svc.get(pair(from),pair(to),(status,result)=>{
-        if(done)return;done=true;clearTimeout(timer);
-        if(status==='complete'&&result&&result.routes&&result.routes[0]){
-          const r=result.routes[0],path=[];
-          (r.steps||[]).forEach(s=>{(s.path||[]).forEach(p=>path.push({lat:p.lat,lng:p.lng}));});
-          if(!path.length&&Array.isArray(r.path))r.path.forEach(p=>path.push({lat:p.lat,lng:p.lng}));
-          resolve(path.length?{path,distance:Number(r.distance||0),duration:Number(r.duration||0)}:{error:'路线返回为空'});
-        }else resolve({error:(result&&result.info)||status||'路线规划失败'});
-      });
-    }catch(e){resolve({error:e.message||'路线服务异常'});}
+      // 高德 JS API 2.0：插件要 AMap.plugin 加载，查询方法是 search()（1.x 的 get() 已废弃）
+      const plugin=travel==='walk'?'AMap.Walking':'AMap.Driving';
+      const run=()=>{
+        try{
+          const svc=travel==='walk'?new AMap.Walking({}):new AMap.Driving({policy:0});
+          svc.search(pair(from),pair(to),(status,result)=>{
+            if(status==='complete'&&result&&result.routes&&result.routes[0]){
+              const r=result.routes[0],path=[];
+              (r.steps||[]).forEach(s=>{(s.path||[]).forEach(p=>path.push({lat:p.lat,lng:p.lng}));});
+              if(!path.length&&Array.isArray(r.path))r.path.forEach(p=>path.push({lat:p.lat,lng:p.lng}));
+              finish(path.length?{path,distance:Number(r.distance||0),duration:Number(r.duration||0)}:{error:'路线返回为空'});
+            }else finish({error:(result&&result.info)||status||'路线规划失败'});
+          });
+        }catch(e){finish({error:e.message||'路线服务异常'});}
+      };
+      if(window.AMap&&AMap.plugin)AMap.plugin(plugin,run);
+      else run();
+    }catch(e){finish({error:e.message||'路线服务异常'});}
   });
 }
 async function geocodeCached(name,city){
