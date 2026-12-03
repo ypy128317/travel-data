@@ -593,23 +593,21 @@ function fetchRoute(from,to,travel){
     const finish=v=>{if(!done){done=true;clearTimeout(timer);resolve(v);}};
     const timer=setTimeout(()=>finish({error:'路线请求超时'}),8000);
     try{
-      // 高德 JS API 2.0：插件要 AMap.plugin 加载，查询方法是 search()（1.x 的 get() 已废弃）
-      const plugin=travel==='walk'?'AMap.Walking':'AMap.Driving';
-      const run=()=>{
-        try{
-          const svc=travel==='walk'?new AMap.Walking({}):new AMap.Driving({policy:0});
-          svc.search(pair(from),pair(to),(status,result)=>{
-            if(status==='complete'&&result&&result.routes&&result.routes[0]){
-              const r=result.routes[0],path=[];
-              (r.steps||[]).forEach(s=>{(s.path||[]).forEach(p=>path.push({lat:p.lat,lng:p.lng}));});
-              if(!path.length&&Array.isArray(r.path))r.path.forEach(p=>path.push({lat:p.lat,lng:p.lng}));
-              finish(path.length?{path,distance:Number(r.distance||0),duration:Number(r.duration||0)}:{error:'路线返回为空'});
-            }else finish({error:(result&&result.info)||status||'路线规划失败'});
-          });
-        }catch(e){finish({error:e.message||'路线服务异常'});}
-      };
-      if(window.AMap&&AMap.plugin)AMap.plugin(plugin,run);
-      else run();
+      // 高德 JS API 2.0：查询方法是 search()（1.x 的 get() 已废弃）。
+      // Driving/Walking 已在脚本 URL 的 plugin= 里静态加载，直接 new 即可；
+      // 用 AMap.plugin 动态加载在并发时会互相干扰，正是之前偶发 error 的来源。
+      try{
+        const svc=travel==='walk'?new AMap.Walking({}):new AMap.Driving({policy:0});
+        svc.search(pair(from),pair(to),(status,result)=>{
+          if(status==='complete'&&result&&result.routes&&result.routes[0]){
+            const r=result.routes[0],path=[];
+            (r.steps||[]).forEach(s=>{(s.path||[]).forEach(p=>path.push({lat:p.lat,lng:p.lng}));});
+            if(!path.length&&Array.isArray(r.path))r.path.forEach(p=>path.push({lat:p.lat,lng:p.lng}));
+            // 高德 2.0：距离字段 distance(米)、时长字段 time(秒)，1.x 的 duration 已不存在
+            finish(path.length?{path,distance:Number(r.distance||0),duration:Number(r.time||r.duration||0)}:{error:'路线返回为空'});
+          }else finish({error:(result&&result.info)||status||'路线规划失败'});
+        });
+      }catch(e){finish({error:e.message||'路线服务异常'});}
     }catch(e){finish({error:e.message||'路线服务异常'});}
   });
 }
@@ -623,8 +621,18 @@ async function geocodeCached(name,city){
 async function routeCached(from,to,travel){
   const key=travel+'|'+[from.lng,from.lat,to.lng,to.lat].map(v=>Number(v).toFixed(4)).join(',');
   if(routeCache.has(key))return routeCache.get(key);
-  const v=await fetchRoute(from,to,travel);
-  routeCache.set(key,v);
+  // 失败重试：行程刚推送时高德插件可能尚未就绪，首次 error 不代表真的失败
+  let v=await fetchRoute(from,to,travel);
+  if(v&&v.error){
+    await new Promise(r=>setTimeout(r,600));
+    v=await fetchRoute(from,to,travel);
+  }
+  if(v&&v.error){
+    await new Promise(r=>setTimeout(r,1200));
+    v=await fetchRoute(from,to,travel);
+  }
+  // 失败结果不缓存，避免一次失败后永远失败
+  if(v&&!v.error)routeCache.set(key,v);
   return v;
 }
 function fmtDistance(m){return m>=1000?(m/1000).toFixed(1)+' km':Math.round(m)+' m';}

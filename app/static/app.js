@@ -2313,9 +2313,11 @@ function openMapWith(city,spots){
   // 重设 src 会重载 iframe 回到「自由绘制」，因此清掉待推送的 AI 行程，避免又被推回去。
   pendingPlan=null;
   const params='city='+encodeURIComponent(city||'')+'&spots='+encodeURIComponent(spots||'');
+  // 版本号参数强制刷新 iframe，避免浏览器复用缓存中的旧版地图脚本（曾导致路线规划报 get is not a function）
+  const mapUrl='/map?v=20261203b#'+params;
   const frame=document.getElementById('map-frame');
-  if(frame){switchPanel('map');frame.dataset.ready='0';frame.src='/map#'+params;}
-  else window.open('/map#'+params,'_blank');
+  if(frame){switchPanel('map');frame.dataset.ready='0';frame.src=mapUrl;}
+  else window.open(mapUrl,'_blank');
 }
 function sendPlanToMap(spots,city){
   // 不再把未收录城市默认塞成三亚：地图页会用高德地理编码定位，并明确提示未收录
