@@ -1702,7 +1702,8 @@ async function aiChat(){
     const srcs=r.data.kb_sources||[];
     if(srcs.length)srcHtml=`<div class="tags" style="margin-top:8px">${srcs.map(s=>`<span class="tag">📚 ${esc(s.source)}</span>`).join('')}</div>
       <div class="actions" style="margin-top:8px"><button class="btn sm ghost" onclick="showKbForCity('${esc(city||'')}')">在知识库查看来源 →</button></div>`;
-    box.innerHTML=`<div class="card" style="margin:0;border-color:#fcd34d"><div style="display:flex;gap:8px;align-items:flex-start"><b>✦ AI：</b><div>${esc(r.data.answer||JSON.stringify(r.data))}</div></div>${srcHtml}</div>`;
+    const scopedHtml=r.data.accountScoped?'<span class="api-tag" style="background:#dcfce7;color:#166534">已登录 · 仅读取本人订单</span>':'';
+    box.innerHTML=`<div class="card" style="margin:0;border-color:#fcd34d"><div style="display:flex;gap:8px;align-items:flex-start;flex-wrap:wrap"><b>✦ AI：</b>${scopedHtml}<div>${esc(r.data.answer||JSON.stringify(r.data))}</div></div>${srcHtml}</div>`;
   }catch(e){
     box.innerHTML=`<div class="empty">请求出错：${esc(e.message||String(e))}</div>`;
   }finally{

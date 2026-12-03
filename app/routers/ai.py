@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Annotated, Any
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
 
 from ..config import DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL, MODEL_NAME
 from ..database import fetch_all
+from ..dependencies import get_optional_user_id
 from ..knowledge import KB
+from ..utils import fix_mojibake
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
 
@@ -220,6 +222,103 @@ class ChatRequest(BaseModel):
     message: str = Field(description="用户消息")
     areaId: int = Field(default=2, description="关联城市 area_id")
     city: str = Field(default="", description="城市名（用于知识库检索）")
+
+
+_ORDER_STATUS_LABEL = {
+    "pending_payment": "待支付", "paid": "已支付", "in_progress": "进行中",
+    "finished": "已结束", "cancelled": "已取消", "refunded": "已退款",
+}
+_REFUND_STATUS_LABEL = {
+    "pending": "待审批", "approved": "已通过", "rejected": "已驳回", "success": "退款完成",
+}
+_BOOKING_STATUS_LABEL = {
+    "pending_payment": "待支付", "pending": "待导游确认", "confirmed": "已确认",
+    "in_service": "服务中", "completed": "已完成", "cancelled": "已取消",
+    "refunding": "退款处理中",
+}
+
+
+def _money(value: Any) -> str:
+    try:
+        return f"¥{float(value or 0):.2f}"
+    except (TypeError, ValueError):
+        return "¥0.00"
+
+
+def _short_time(value: Any) -> str:
+    return str(value or "")[:16]
+
+
+def _account_context(user_id: int | None) -> tuple[str, bool]:
+    """登录用户本人的订单/退款/导游预约摘要；未登录返回空。
+
+    所有查询强制 user_id 过滤，AI 看不到他人数据。
+    """
+    if not user_id:
+        return "", False
+    lines: list[str] = []
+    try:
+        orders = fetch_all(
+            """SELECT id, order_no, order_type_code, status_code, payable_amount, created_at
+               FROM orders WHERE user_id = %s
+               ORDER BY created_at DESC, id DESC LIMIT 8""",
+            (user_id,),
+        )
+        if orders:
+            lines.append("【我的订单（最近 8 条）】")
+            for r in orders:
+                label = _ORDER_STATUS_LABEL.get(str(r["status_code"]), str(r["status_code"]))
+                lines.append(
+                    f"- 订单 #{r['id']}（{r['order_no']}，{r['order_type_code']}）：{label}，"
+                    f"应付 {_money(r['payable_amount'])}，下单 {_short_time(r['created_at'])}"
+                )
+
+        refunds = fetch_all(
+            """SELECT r.id, r.refund_request_no, r.order_id, r.status_code,
+                      r.requested_amount, r.approved_amount, r.requested_at, o.order_no
+               FROM refund_requests r LEFT JOIN orders o ON o.id = r.order_id
+               WHERE r.user_id = %s
+               ORDER BY r.requested_at DESC, r.id DESC LIMIT 8""",
+            (user_id,),
+        )
+        if refunds:
+            lines.append("【我的退款申请（最近 8 条）】")
+            for r in refunds:
+                label = _REFUND_STATUS_LABEL.get(str(r["status_code"]), str(r["status_code"]))
+                lines.append(
+                    f"- 退款 #{r['id']}（{r['refund_request_no']}，订单 #{r['order_id']}）：{label}，"
+                    f"申请 {_money(r['requested_amount'])}，核准 {_money(r['approved_amount'])}，"
+                    f"申请时间 {_short_time(r['requested_at'])}"
+                )
+
+        bookings = fetch_all(
+            """SELECT b.id, b.booking_no, b.service_date, b.status_code, b.total_amount,
+                      g.guide_name,
+                      (SELECT p.status_code FROM payments p WHERE p.order_id = b.order_id
+                       ORDER BY p.id DESC LIMIT 1) AS payment_status_code
+               FROM guide_bookings b LEFT JOIN guides g ON g.id = b.guide_id
+               WHERE b.user_id = %s
+               ORDER BY b.service_date DESC, b.id DESC LIMIT 8""",
+            (user_id,),
+        )
+        if bookings:
+            lines.append("【我的导游预约（最近 8 条）】")
+            for r in bookings:
+                label = _BOOKING_STATUS_LABEL.get(str(r["status_code"]), str(r["status_code"]))
+                guide_name = fix_mojibake(r.get("guide_name")) or "平台匹配中"
+                pay_label = {"paid": "已支付", "pending": "待支付"}.get(
+                    str(r.get("payment_status_code") or ""), ""
+                )
+                lines.append(
+                    f"- 预约 #{r['id']}（{r['booking_no']}，{guide_name}）：{label}，"
+                    f"服务日期 {r['service_date']}，金额 {_money(r['total_amount'])}"
+                    + (f"，支付{pay_label}" if pay_label else "")
+                )
+    except Exception:
+        return "", False
+    if not lines:
+        return "【我的账户】该用户目前没有订单、退款申请或导游预约记录。", True
+    return "\n".join(lines), True
 
 
 def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, Any]]]:
@@ -652,10 +751,15 @@ def _align_days_to(data: dict[str, Any], ref_plan: dict[str, Any]) -> dict[str, 
 
 
 @router.post("/chat")
-async def ai_chat(req: ChatRequest) -> dict[str, Any]:
-    """自由问答：回答关于该城市旅游/本平台商品的问题。"""
+async def ai_chat(
+    req: ChatRequest,
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+) -> dict[str, Any]:
+    """自由问答：旅游/商品问答；登录后还能查询本人订单、退款、导游预约进度。"""
     if not DASHSCOPE_API_KEY:
         return {"ok": False, "answer": "未配置 AI Key，请先在 .env 配置 DASHSCOPE_API_KEY。", "ai_powered": False}
+    # 可选登录：没登录也能问旅游问题；登录后才注入「本人的」业务数据
+    account_ctx, account_scoped = _account_context(get_optional_user_id(authorization))
     products = _collect_products(req.areaId, limit=4)
     ctx = json.dumps(products, ensure_ascii=False)
     # 优先用前端传入的城市，否则从消息里识别
@@ -673,6 +777,13 @@ async def ai_chat(req: ChatRequest) -> dict[str, Any]:
     )
     if kb_text:
         system += "\n\n旅游攻略知识（回答的依据）：\n" + kb_text
+    if account_ctx:
+        system += (
+            "\n\n【当前登录用户本人的业务数据（仅这些属于该用户，禁止编造其它记录）】\n"
+            + account_ctx
+            + "\n如果用户问自己的订单、导游是否接单、退款进度，必须只依据这里的数据回答，"
+              "用中文说明状态并带上订单号/预约号；不要臆测这里没有的记录，也不要透露任何他人的数据。"
+        )
     try:
         answer = await _call_qwen(
             [
@@ -682,7 +793,10 @@ async def ai_chat(req: ChatRequest) -> dict[str, Any]:
             max_tokens=500,
             json_mode=False,
         )
-        return {"ok": True, "answer": answer, "ai_powered": True, "kb_sources": kb_sources}
+        return {
+            "ok": True, "answer": answer, "ai_powered": True,
+            "kb_sources": kb_sources, "accountScoped": account_scoped,
+        }
     except Exception as exc:
         return {"ok": False, "answer": f"AI 服务暂时不可用：{exc}", "ai_powered": False}
 

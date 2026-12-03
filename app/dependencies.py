@@ -60,6 +60,16 @@ def get_login_user_id(
     return uid
 
 
+def get_optional_user_id(
+    authorization: AuthorizationHeader = None,
+) -> int | None:
+    """可选登录：有有效 token 返回 user_id，否则返回 None，不抛 401。
+
+    用于问答类接口：未登录也能用，登录后可读取本人业务数据。
+    """
+    return _user_id_from_token(authorization)
+
+
 def get_current_user_id(
     x_user_id: UserIdHeader = None,
     authorization: AuthorizationHeader = None,
