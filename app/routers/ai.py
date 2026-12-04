@@ -324,7 +324,20 @@ def _account_context(user_id: int | None) -> tuple[str, bool]:
 
 
 def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, Any]]]:
-    """从库里检索该城市真实可售商品，作为 AI 的素材。"""
+    """从库里检索该城市真实可售商品，作为 AI 的素材。
+
+    数据库抖动/未连接时不抛异常，返回空商品列表，保证行程接口不 500。
+    """
+    result: dict[str, list[dict[str, Any]]] = {"hotels": [], "scenics": [], "transfers": []}
+    try:
+        return _collect_products_inner(area_id, limit)
+    except Exception:
+        logger.exception("商品查询失败，已降级为空商品列表 area_id=%s", area_id)
+        return result
+
+
+def _collect_products_inner(area_id: int, limit: int = 6) -> dict[str, list[dict[str, Any]]]:
+    """真正的商品查询实现（可能抛数据库异常，由外层兜底）。"""
     result: dict[str, list[dict[str, Any]]] = {"hotels": [], "scenics": [], "transfers": []}
     # 酒店（房型级，可直接下单）：每个房型取未来可售最低价
     hotels = fetch_all(
@@ -586,6 +599,33 @@ def _spot_core(name: str) -> str:
     return s.strip()
 
 
+def _normalize_coords(data: dict[str, Any]) -> dict[str, Any]:
+    """规范化推荐商品坐标：只有【成对且落在国内范围】的坐标才保留，否则清空。
+
+    AI 偶尔只回传一半坐标（如 latitude 有值、longitude 为 null），或编造超出
+    国境的数值。前端地图 validPlan 会因此判定整份行程无效并丢弃。这里统一清洗，
+    保证传给前端的每一行坐标要么成对有效、要么都为 None（交给地理编码兜底）。
+    """
+    for day in data.get("days_plan") or []:
+        if not isinstance(day, dict):
+            continue
+        for r in (day.get("recommendations") or []):
+            if not isinstance(r, dict):
+                continue
+            try:
+                lat = float(r["latitude"]) if r.get("latitude") is not None else None
+                lng = float(r["longitude"]) if r.get("longitude") is not None else None
+            except (TypeError, ValueError):
+                lat = lng = None
+            if lat is not None and lng is not None and 3 < lat < 54 and 73 < lng < 135:
+                r["latitude"], r["longitude"] = lat, lng
+            else:
+                r["latitude"] = None
+                r["longitude"] = None
+            # 同步 hotels 之外的 hotel 类推荐（hotel 通常无坐标，保持 None 即可）
+    return data
+
+
 def _align_route_order(data: dict[str, Any]) -> dict[str, Any]:
     """兜底校正：让当天商品顺序 = 文字里景点首次出现顺序，并去掉重复景点。
 
@@ -812,6 +852,7 @@ async def ai_plan(req: PlanRequest) -> dict[str, Any]:
         data = _force_day_count(data, req, products)
         # 硬性校正：商品顺序对齐文字叙述顺序 + 去除重复景点（地图按此顺序连线）
         data = _align_route_order(data)
+        data = _normalize_coords(data)
         return data
     except Exception as exc:  # 超时 / 解析失败 / 额度问题 → 降级
         fb = _fallback_plan(req, products)
@@ -980,6 +1021,7 @@ async def ai_refine(req: RefineRequest) -> dict[str, Any]:
         data = json.loads(content)
         data = _clean_refs(data, valid)
         data = _align_days_to(data, plan)
+        data = _normalize_coords(data)
         data["city"] = req.city or plan.get("city", "")
         data["budget"] = plan.get("budget")
         data["ai_powered"] = True
@@ -1191,6 +1233,7 @@ async def ai_group_plan(req: GroupPlanRequest) -> dict[str, Any]:
                                budget=req.budget, preferences="多人折中")
         data = _clean_refs(data, real_valid)
         data = _force_day_count(data, base_req, products)
+        data = _normalize_coords(data)
         # 合并知识库引用来源
         refs = list(data.get("references") or [])
         for s in kb_sources:

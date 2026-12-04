@@ -1191,15 +1191,21 @@ function validPlan(plan){
   if(!plan||typeof plan!=='object'||!Array.isArray(plan.days_plan)||plan.days_plan.length<1||plan.days_plan.length>7)return false;
   for(const d of plan.days_plan){
     if(!d||typeof d!=='object')return false;
-    for(const r of (d.recommendations||[])){
+    for(const r of (Array.isArray(d.recommendations)?d.recommendations:[])){
       if(!r||typeof r!=='object')return false;
-      if(r.latitude!=null||r.longitude!=null){if(!validCoord(r.latitude,r.longitude))return false;}
+      // 只校验【成对】坐标：AI 偶尔只回传一个坐标字段（另一半为 null），
+      // 此时交给 extractPlanDays 的逐点校验 + 地理编码兜底，不能因此丢弃整份行程。
+      if(r.latitude!=null&&r.longitude!=null&&!validCoord(r.latitude,r.longitude))return false;
     }
   }
   return true;
 }
 function receivePlan(plan){
-  if(!validPlan(plan)){setStatus('收到无效的行程数据，已忽略','#b45309');return false;}
+  if(!validPlan(plan)){
+    const days=plan&&Array.isArray(plan.days_plan)?plan.days_plan.length:0;
+    setStatus('收到无效的行程数据（天数或结构异常：'+days+'天），已忽略','#b45309');
+    return false;
+  }
   stopPlay();
   const uid=plan._uid||JSON.stringify([plan.city,plan.days,plan.summary,plan.estimated_cost]);
   if(uid===lastPlanUid&&mode==='plan')return true;   // 同一份行程不重复地理编码

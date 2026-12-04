@@ -262,6 +262,9 @@ async def itinerary_agent(state: dict[str, Any]) -> dict[str, Any]:
         data["notice"] = f"模型不可用，已用本地规划兜底（{type(exc).__name__}）"
 
     data["city"] = req.get("city") or data.get("city")
+    data["days"] = int(req.get("days") or 3)
+    data["budget"] = float(req.get("budget") or 2000)
+    data["ai_powered"] = bool(data.get("ai_powered")) or not bool(data.get("notice"))
     data["agent_powered"] = True
     data["collaboration"] = {
         "risk": risks,
