@@ -232,7 +232,7 @@ function renderAuthSlot(){
     }
   }
   // 导航上的锁标识：未登录显示 🔒，登录后消失
-  document.querySelectorAll('nav button').forEach(b=>{
+  document.querySelectorAll('header nav button').forEach(b=>{
     if(!LOGIN_PANELS.includes(b.dataset.panel))return;
     const locked=!isLoggedIn();
     b.classList.toggle('locked',locked);
@@ -1491,6 +1491,7 @@ function showDayPhoto(src){
 }
 function renderAIPlan(d){
   const box=document.getElementById('ai-result');
+  saveRecentTrip(d);   // 落一份到「我的旅行」，移动端首页与行程页读取
   const powered=d.ai_powered?'<span class="ai-badge">✦ 真实 AI 生成</span>':'<span class="ai-badge" style="background:#d97706">本地推荐</span>';
   const notice=d.notice?`<div class="note" style="color:#b45309;margin-bottom:12px">${esc(d.notice)}</div>`:'';
   // 实时天气提示条（工具调用注入 prompt 的可视化凭证）
@@ -1828,9 +1829,13 @@ function switchPanel(p){
     authShowErr('🔒 '+(p==='trade'?'交易收银台':p==='guides'?'真人导游':p==='coupons'?'领券中心':'售后退款')+'需要登录后使用，请先登录或注册');
     return;
   }
-  document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('active',x.dataset.panel===p));
+  document.querySelectorAll('header nav button').forEach(x=>x.classList.toggle('active',x.dataset.panel===p));
   document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
   const el=document.getElementById('panel-'+p); if(el)el.classList.add('active');
+  syncTabbar(p);
+  if(p==='home')renderHomeTrips();
+  if(p==='trips')renderTrips();
+  if(p==='me')renderMe();
   if(p==='trade')renderTrade();
   if(p==='overview')loadStats();
   if(p==='console')renderConsole();
@@ -1847,6 +1852,135 @@ function switchPanel(p){
   }
   window.scrollTo({top:0,behavior:'smooth'});
 }
+/* 底部 tabBar 高亮：地图/知识库/领券/收藏/退款/概览等次级页面统一归到「我的」 */
+const TAB_OF={home:'home',trips:'trips',ai:'ai'};
+function syncTabbar(p){
+  const tab=TAB_OF[p]||'me';
+  document.querySelectorAll('#tabbar button').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));
+}
+/* 「我的」页：账号状态 + 全部功能入口 */
+function renderMe(){
+  const box=document.getElementById('me-profile');
+  if(!box)return;
+  if(isLoggedIn()){
+    const name=AUTH.nickname||('用户'+AUTH.userId);
+    box.innerHTML='<div class="me-avatar">'+esc(name.slice(0,1).toUpperCase())+'</div>'+
+      '<div style="min-width:0"><div class="me-name">'+esc(name)+'</div>'+
+      '<div class="me-sub">已登录 · 下方入口可查看订单、导游预约与退款</div></div>'+
+      '<button class="btn sm ghost" style="margin-left:auto;flex:none" onclick="doLogout()">退出</button>';
+  }else{
+    box.innerHTML='<div class="me-avatar" style="background:#cbd5e1">?</div>'+
+      '<div style="min-width:0"><div class="me-name">未登录</div>'+
+      '<div class="me-sub">登录后可下单、预约导游、查看订单与退款</div></div>'+
+      '<button class="btn sm" style="margin-left:auto;flex:none" onclick="openAuth()">登录</button>';
+  }
+}
+/* ==================== 移动端：我的旅行 ====================
+   行程生成成功后落一份到本地，首页「我的旅行」和「行程」页都读它。
+   只保留最近 3 份（含精简 raw，用于回看时重新渲染）。 */
+const TRIP_KEY='yunyou_trips_v1';
+function saveRecentTrip(d){
+  if(!d||!Array.isArray(d.days_plan)||!d.days_plan.length)return;
+  try{
+    const names=new Set();
+    d.days_plan.forEach(day=>(day.recommendations||[]).forEach(x=>{if(x&&x.name)names.add(String(x.name).split('-')[0]);}));
+    const trip={
+      city:d.city||d.dest_city||'未命名',
+      days:d.days_plan.length,
+      spots:names.size,
+      budget:d.budget||d.total_budget||0,
+      ts:Date.now(),
+      raw:{city:d.city,days_plan:d.days_plan,weather:d.weather,budget:d.budget,ai_powered:d.ai_powered,summary:d.summary}
+    };
+    let list=_readLocal(TRIP_KEY).filter(t=>!(t.city===trip.city&&t.days===trip.days));
+    list.unshift(trip);
+    localStorage.setItem(TRIP_KEY,JSON.stringify(list.slice(0,3)));
+    renderHomeTrips();
+  }catch(e){console.warn('行程本地留存失败',e);}
+}
+function tripTitle(t){return esc(t.city)+(t.days>1?t.days+'日游':'一日游');}
+function tripMeta(t){
+  const d=new Date(t.ts);
+  return t.days+' 天 · '+t.spots+' 个景点'+(t.budget?' · 预算 ¥'+t.budget:'')+' · '+(d.getMonth()+1)+'月'+d.getDate()+'日';
+}
+function tripCardHtml(t,idx){
+  return '<div class="mh-trip"'+(idx?' style="margin-bottom:10px"':'')+'>'+
+    '<div class="mh-trip-hd"><div style="min-width:0">'+
+      '<div class="mh-trip-t">'+tripTitle(t)+'</div>'+
+      '<div class="mh-trip-m">'+tripMeta(t)+'</div>'+
+    '</div><span class="mh-trip-tag">已生成</span></div>'+
+    '<div class="mh-trip-acts">'+
+      '<button class="p" onclick="openRecentTrip('+idx+')">查看完整行程</button>'+
+      '<button class="s" onclick="switchPanel(\'map\')">地图</button>'+
+    '</div></div>';
+}
+function renderHomeTrips(){
+  const box=document.getElementById('mh-trips');
+  if(!box)return;
+  const list=_readLocal(TRIP_KEY);
+  box.innerHTML=list.length
+    ? tripCardHtml(list[0],0)
+    : '<div class="mh-empty">还没有行程<br>在上面输入目的地，30 秒生成第一份</div>';
+}
+function renderTrips(){
+  const box=document.getElementById('trips-list');
+  if(!box)return;
+  const list=_readLocal(TRIP_KEY);
+  box.innerHTML=list.length
+    ? list.map((t,i)=>tripCardHtml(t,i)).join('')
+    : '<div class="mh-empty">还没有生成过行程<br>去首页输入目的地试试</div>';
+}
+function openRecentTrip(idx){
+  const list=_readLocal(TRIP_KEY);
+  const t=list[idx||0];
+  switchPanel('ai');
+  if(!t||!t.raw){toast('这份行程的详细内容已过期，请重新生成');return;}
+  setTimeout(()=>{
+    try{renderAIPlan(t.raw);toast('已载入行程');}
+    catch(e){toast('行程已载入，可重新生成以查看完整内容');}
+  },240);
+}
+/* 首页输入框：把一句话交给现有的 AI Agent 流程，不在移动端重复实现一遍逻辑 */
+function mhPlan(){
+  const q=document.getElementById('mh-query');
+  const v=((q&&q.value)||'').trim();
+  if(!v){toast('先说说你想去哪');if(q)q.focus();return;}
+  switchPanel('ai');
+  const el=document.getElementById('agent-query');
+  if(el)el.value=v;
+  setTimeout(()=>{try{agentPlan();}catch(e){console.warn(e);}},280);
+}
+/* 四张能力卡：都落到已有能力上，不新建假页面 */
+function mhCap(kind){
+  const list=_readLocal(TRIP_KEY);
+  if(kind==='weather'||kind==='route'){
+    if(!list.length){
+      switchPanel('ai');
+      toast(kind==='weather'?'先生成行程，AI 会自动拉取目的地实时天气':'先生成行程，AI 会按天气与人流动态调整路线');
+      return;
+    }
+    openRecentTrip(0);
+    setTimeout(()=>toast(kind==='weather'?'行程顶部已标注每日实时天气':'路线已按天气与风险重新排序'),600);
+    return;
+  }
+  if(kind==='advisor'){
+    switchPanel('ai');
+    setTimeout(()=>{try{document.getElementById('ai-question').scrollIntoView({behavior:'smooth',block:'center'});}catch(e){}},260);
+    return;
+  }
+  if(kind==='risk'){switchPanel('map');toast('地图会标出天气、拥堵与景区关闭等风险点');}
+}
+/* 手机键盘弹起时收起 tabBar，避免挡住输入框和提交按钮 */
+(function(){
+  const isField=el=>el&&/^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName);
+  document.addEventListener('focusin',e=>{
+    if(isField(e.target)&&window.innerWidth<=820)document.body.classList.add('kb-open');
+  });
+  document.addEventListener('focusout',e=>{
+    if(!isField(e.target))return;
+    setTimeout(()=>{if(!isField(document.activeElement))document.body.classList.remove('kb-open');},80);
+  });
+})();
 /* ==================== 真人导游对接 ==================== */
 let GUIDE_LIST=[];
 let GUIDE_CHAT_UNREAD={};
@@ -2394,7 +2528,8 @@ window.addEventListener('message',e=>{
   else if(d.type==='goto-ai')switchPanel('ai');
 });
 
-document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{
+/* 只绑桌面顶部导航；底部 tabBar 用各自的内联 onclick，别被这里的 data-panel 逻辑覆盖 */
+document.querySelectorAll('header nav button').forEach(b=>b.onclick=()=>{
   const p=b.dataset.panel;
   switchPanel(p);
   if(p==='ai'){document.querySelectorAll('.flow-step').forEach(el=>{el.classList.remove('active','done')});}
@@ -2873,4 +3008,14 @@ function pickDayPhoto(day,city){
     // 延迟复查：notify 可能稍晚入账，届时刷新凭证上的支付状态
     setTimeout(()=>{ if(typeof loadVoucherDetail==='function') loadVoucherDetail(oid); },2500);
   }catch(e){ console.warn('凭证跳转失败',e); }
+})();
+
+/* ==================== 移动端默认入口 ====================
+   窄屏进入独立首页；支付宝回跳带 voucher 时让凭证页优先，不抢跳转。 */
+(function mobileEntry(){
+  try{
+    if(window.innerWidth>820)return;
+    if(new URLSearchParams(location.search).get('voucher'))return;
+    switchPanel('home');
+  }catch(e){ console.warn('移动端入口失败',e); }
 })();

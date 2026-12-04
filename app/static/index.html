@@ -410,6 +410,18 @@
   .chat-compose textarea:focus{border-color:#818cf8;box-shadow:0 0 0 3px #eef2ff}
   .chat-readonly{padding:12px 16px;text-align:center;color:var(--muted);font-size:11px;background:#f8fafc;border-top:1px solid var(--line)}
 
+  /* ===== 移动端外壳：底部 tabBar 与移动端专属页面（桌面不渲染） ===== */
+  .tabbar{display:none}
+  @media (min-width:821px){#panel-home,#panel-trips,#panel-me{display:none !important}}
+  .me-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px}
+  .me-item{display:flex;flex-direction:column;gap:2px;padding:12px 11px;border:1px solid var(--line);border-radius:11px;background:#fff;font:inherit;font-size:12.6px;font-weight:600;color:#334155;text-align:left;cursor:pointer;transition:.15s}
+  .me-item small{font-size:10.5px;font-weight:400;color:var(--muted);line-height:1.4}
+  .me-item:active{transform:scale(.96);background:#f1f5f9}
+  .me-profile{display:flex;align-items:center;gap:12px}
+  .me-avatar{width:46px;height:46px;border-radius:50%;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;display:grid;place-items:center;font-size:18px;font-weight:600;flex:none}
+  .me-name{font-size:15px;font-weight:600;color:#1e293b}
+  .me-sub{font-size:11.5px;color:var(--muted);margin-top:2px}
+
   /* ===== 移动端适配层：只做覆盖，桌面样式不受影响 ===== */
   @media (max-width:820px){
     .wrap{padding:0 14px}
@@ -422,16 +434,73 @@
     .card .desc{margin-bottom:12px}
 
     body{overflow-x:hidden}
-    header .wrap{flex-wrap:wrap;gap:8px;padding-top:9px;padding-bottom:7px}
-    header .wrap>.brand{order:1;flex:0 0 auto;white-space:nowrap}
+    /* 移动端头部只保留通知与登录，品牌交给首页 hero，避免两套品牌打架 */
+    header{background:#eef2ff;color:#1e293b;position:static;border-bottom:0}
+    header .wrap{flex-wrap:wrap;gap:8px;padding-top:10px;padding-bottom:9px}
+    header .wrap>.brand{display:none}
     header .wrap>#noti-slot{order:2;margin-left:auto;display:flex;align-items:center}
     header .wrap>#auth-slot{order:3;flex:0 0 auto}
     header .wrap>.flow{display:none}
-    header .wrap>nav{order:4;width:100%;flex-wrap:nowrap;overflow-x:auto;overflow-y:hidden;gap:4px;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding-bottom:2px}
-    header .wrap>nav::-webkit-scrollbar{display:none}
-    nav button{padding:8px 12px;font-size:12.8px;flex:none}
+    header .wrap>.ctxbar{display:none}
+    /* 底部 tabBar 取代顶部横滑导航：手机靠拇指，不靠食指够顶部 */
+    header .wrap>nav{display:none}
     .brand{font-size:17px}
     .auth-btn{padding:8px 13px;font-size:12.5px}
+
+    .tabbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:150;background:rgba(255,255,255,.97);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom,0px);transition:transform .2s ease}
+    .tabbar button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;padding:8px 0 7px;border:0;background:none;color:#94a3b8;font-family:inherit;font-size:10.5px;font-weight:600;cursor:pointer;-webkit-tap-highlight-color:transparent;transition:color .15s,transform .1s}
+    .tabbar button svg{width:22px;height:22px;display:block}
+    .tabbar button.active{color:#4f46e5}
+    .tabbar button.active svg{stroke-width:2.1}
+    .tabbar button:active{transform:scale(.9)}
+    body.kb-open .tabbar{transform:translateY(115%)}
+    body{padding-bottom:calc(56px + env(safe-area-inset-bottom,0px))}
+    /* 按压反馈：桌面的 hover 语义在手机上不存在，用 :active 代替 */
+    .btn:active,.auth-btn:active,.me-item:active,.guide-card:active,.item:active{transform:scale(.97)}
+    .btn,.auth-btn,.me-item,.guide-card{-webkit-tap-highlight-color:transparent}
+    /* 弹窗在手机上改为底部抽屉：远离顶部，靠近拇指 */
+    .auth-overlay{align-items:flex-end;padding:0}
+    .auth-modal{width:100%;max-width:100%;border-radius:20px 20px 0 0;padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}
+    .auth-modal-hd{padding-top:22px}
+    .modal-mask{place-items:end stretch;padding:0}
+    .modal{width:100%;max-width:100%;border-radius:18px 18px 0 0;max-height:88vh}
+    .modal-foot{padding-bottom:calc(14px + env(safe-area-inset-bottom,0px))}
+    .chat-modal{height:86vh}
+
+    /* ---- 移动端首页：独立出行场景，不是 PC 面板的压缩版 ---- */
+    #panel-home{margin:-8px -14px 0;padding-bottom:8px}
+    .mh-hero{padding:18px 16px 22px;background:linear-gradient(165deg,#eef2ff 0%,#f6f4ff 48%,#fff 100%);border-radius:0 0 24px 24px}
+    .mh-brand{font-size:13px;font-weight:700;color:#4f46e5;letter-spacing:.3px}
+    .mh-brand-en{font-size:9px;letter-spacing:1.8px;color:#a5b4fc;margin-top:3px;font-weight:600}
+    .mh-title{font-size:23px;line-height:1.32;color:#0f172a;margin:15px 0 7px;font-weight:700}
+    .mh-sub{font-size:12.8px;color:#64748b;line-height:1.65;margin:0 0 15px}
+    .mh-input{display:flex;flex-direction:column;gap:9px}
+    .mh-input input{width:100%;padding:14px 15px;border:1px solid #e2e8f0;border-radius:13px;background:#fff;font-size:16px;outline:none;box-shadow:0 3px 12px -6px rgba(15,23,42,.15)}
+    .mh-input input:focus{border-color:#8b5cf6;box-shadow:0 0 0 3px rgba(139,92,246,.14)}
+    .mh-input button{padding:14px;border:0;border-radius:13px;background:linear-gradient(135deg,#6366f1,#8b5cf6);color:#fff;font-family:inherit;font-size:15px;font-weight:600;cursor:pointer;box-shadow:0 10px 22px -12px rgba(99,102,241,.9);transition:transform .1s}
+    .mh-input button:active{transform:scale(.985)}
+    .mh-section{padding:0 16px;margin-top:18px}
+    .mh-sec-hd{display:flex;align-items:center;justify-content:space-between;margin-bottom:10px}
+    .mh-sec-hd h2{font-size:15px;font-weight:600;color:#0f172a;margin:0}
+    .mh-sec-hd button{border:0;background:none;color:#6366f1;font-family:inherit;font-size:12px;cursor:pointer;padding:2px 0}
+    .mh-trip{background:#fff;border:1px solid var(--line);border-radius:16px;padding:14px 15px;box-shadow:0 8px 22px -18px rgba(15,23,42,.5)}
+    .mh-trip-hd{display:flex;align-items:flex-start;gap:10px}
+    .mh-trip-t{font-size:15.5px;font-weight:600;color:#0f172a}
+    .mh-trip-m{font-size:12px;color:#64748b;margin-top:4px}
+    .mh-trip-tag{font-size:10.5px;padding:3px 9px;border-radius:999px;background:#dcfce7;color:#15803d;font-weight:600;flex:none;margin-left:auto;white-space:nowrap}
+    .mh-trip-acts{display:flex;gap:8px;margin-top:13px}
+    .mh-trip-acts button{flex:1;padding:10px;border-radius:10px;font-family:inherit;font-size:13px;font-weight:600;cursor:pointer;transition:transform .1s}
+    .mh-trip-acts button:active{transform:scale(.97)}
+    .mh-trip-acts .p{background:#eef2ff;color:#4f46e5;border:1px solid #e0e7ff}
+    .mh-trip-acts .s{background:#f8fafc;color:#475569;border:1px solid var(--line)}
+    .mh-empty{padding:22px 16px;text-align:center;border:1px dashed #cbd5e1;border-radius:14px;color:#94a3b8;font-size:12.5px;line-height:1.7;background:#fafbfd}
+    .mh-caps{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+    .mh-cap{background:#fff;border:1px solid var(--line);border-radius:14px;padding:13px 12px 14px;cursor:pointer;transition:.15s}
+    .mh-cap:active{transform:scale(.97);background:#f8fafc}
+    .mh-cap .ic{width:32px;height:32px;border-radius:10px;display:grid;place-items:center;margin-bottom:9px}
+    .mh-cap .ic svg{width:18px;height:18px}
+    .mh-cap b{display:block;font-size:13px;color:#0f172a;margin-bottom:3px;font-weight:600}
+    .mh-cap small{display:block;font-size:11px;color:#64748b;line-height:1.5}
 
     .tabs{width:100%;max-width:100%;flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none}
     .tabs::-webkit-scrollbar{display:none}
@@ -461,10 +530,16 @@
     .chat-msg{max-width:88%}
 
     .app-toast{bottom:calc(18px + env(safe-area-inset-bottom,0px));max-width:90vw}
-    .agent-input-row,.refine-input{gap:7px}
+    .agent-input-row{flex-direction:column;align-items:stretch;gap:9px}
+    .agent-input-row input,.agent-input-row button{width:100%}
+    .agent-input-row button{justify-content:center}
+    .refine-input{gap:7px}
   }
   @media (max-width:480px){
     .wrap{padding:0 12px}
+    #panel-home{margin:-8px -12px 0}
+    .mh-title{font-size:21px}
+    .mh-hero{padding:16px 14px 20px}
     .hero h1{font-size:17px}
     .brand small{display:none}
     .stats{grid-template-columns:repeat(2,1fr);gap:9px}
@@ -503,6 +578,56 @@
 </div></header>
 
 <main class="wrap">
+<!-- ========== 移动端首页（出行场景，桌面不渲染） ========== -->
+<section class="panel" id="panel-home">
+  <div class="mh-hero">
+    <div class="mh-brand">云游旅行 AI</div>
+    <div class="mh-brand-en">AI TRAVEL ASSISTANT</div>
+    <h1 class="mh-title">今天想去哪里？</h1>
+    <p class="mh-sub">告诉我目的地，我来帮你规划一场旅行。</p>
+    <div class="mh-input">
+      <input id="mh-query" placeholder="输入目的地或旅行需求..." onkeydown="if(event.key==='Enter')mhPlan()">
+      <button onclick="mhPlan()">AI 智能规划旅行</button>
+    </div>
+  </div>
+
+  <div class="mh-section">
+    <div class="mh-sec-hd"><h2>我的旅行</h2><button onclick="switchPanel('trips')">全部</button></div>
+    <div id="mh-trips"></div>
+  </div>
+
+  <div class="mh-section">
+    <div class="mh-sec-hd"><h2>AI 出行助手</h2></div>
+    <div class="mh-caps">
+      <div class="mh-cap" onclick="mhCap('weather')">
+        <span class="ic" style="background:#e0f2fe;color:#0369a1"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 15a4 4 0 010-8 5 5 0 019.6-1.5A3.5 3.5 0 0117 15H7z"/><path d="M9 18l-1 3M13 18l-1 3M17 18l-1 3"/></svg></span>
+        <b>天气风险提醒</b><small>关注目的地天气变化</small>
+      </div>
+      <div class="mh-cap" onclick="mhCap('route')">
+        <span class="ic" style="background:#ede9fe;color:#6d28d9"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17l4-9 4 6 4-8 4 5"/><circle cx="4" cy="17" r="1.6"/><circle cx="20" cy="11" r="1.6"/></svg></span>
+        <b>智能路线调整</b><small>动态优化旅游路线</small>
+      </div>
+      <div class="mh-cap" onclick="mhCap('advisor')">
+        <span class="ic" style="background:#fef3c7;color:#b45309"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16v10H9l-5 4z"/><path d="M9 10h6M9 13h4"/></svg></span>
+        <b>AI 旅行顾问</b><small>随时解决出行问题</small>
+      </div>
+      <div class="mh-cap" onclick="mhCap('risk')">
+        <span class="ic" style="background:#fee2e2;color:#b91c1c"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17.2v.3"/></svg></span>
+        <b>旅行风险预警</b><small>及时发现出行风险</small>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ========== 我的行程（移动端列表页） ========== -->
+<section class="panel" id="panel-trips">
+  <div class="hero" style="--glow:99,102,241">
+    <h1>我的行程</h1>
+    <p>生成过的行程都会留在这里，可随时回看、上地图或继续追问 AI 调整。</p>
+  </div>
+  <div class="card"><div id="trips-list"></div></div>
+</section>
+
 <!-- ========== AI 行程助手 ========== -->
 <section class="panel active" id="panel-ai">
   <div class="hero" style="--glow:245,158,11">
@@ -765,7 +890,46 @@
     </table>
   </div>
 </section>
+<!-- ========== 我的（移动端聚合页，桌面无入口） ========== -->
+<section class="panel" id="panel-me">
+  <div class="hero" style="--glow:139,92,246">
+    <h1>我的</h1>
+    <p>账号、行程与全部功能入口。手机端的次级页面都收在这里，不再挤占主导航。</p>
+  </div>
+  <div class="card me-profile" id="me-profile"></div>
+  <div class="card">
+    <h2>全部功能</h2>
+    <div class="me-grid">
+      <button class="me-item" onclick="switchPanel('trade')">我的订单<small>下单与支付</small></button>
+      <button class="me-item" onclick="switchPanel('guides')">真人导游<small>预约与聊天</small></button>
+      <button class="me-item" onclick="switchPanel('map')">线路地图<small>行程连线与导航</small></button>
+      <button class="me-item" onclick="switchPanel('kb')">旅游知识库<small>6 城市真实攻略</small></button>
+      <button class="me-item" onclick="switchPanel('coupons')">领券中心<small>优惠券与券包</small></button>
+      <button class="me-item" onclick="switchPanel('fav')">收藏与历史<small>收藏的景点商品</small></button>
+      <button class="me-item" onclick="switchPanel('refund')">售后退款<small>退款进度查询</small></button>
+      <button class="me-item" onclick="switchPanel('overview')">数据概览<small>平台数据规模</small></button>
+    </div>
+  </div>
+</section>
 </main>
+<nav class="tabbar" id="tabbar" aria-label="主导航">
+  <button data-tab="home" onclick="switchPanel('home')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 11l8-7 8 7v8a1 1 0 01-1 1h-4.5v-6h-5v6H5a1 1 0 01-1-1z"/></svg>
+    <span>首页</span>
+  </button>
+  <button data-tab="trips" onclick="switchPanel('trips')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M8 3v4M16 3v4M3.5 10h17"/><path d="M8 14h3M8 17h6"/></svg>
+    <span>行程</span>
+  </button>
+  <button data-tab="ai" onclick="switchPanel('ai')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.2l2.1 5.4 5.7.4-4.4 3.7 1.4 5.6L12 15.3l-4.8 3 1.4-5.6-4.4-3.7 5.7-.4z"/></svg>
+    <span>AI 助手</span>
+  </button>
+  <button data-tab="me" onclick="switchPanel('me')">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20.4c0-3.6 3.1-6.2 7-6.2s7 2.6 7 6.2"/></svg>
+    <span>我的</span>
+  </button>
+</nav>
 <!-- 运营后台隐蔽入口（仅工作人员使用） -->
 <div style="text-align:center;padding:2px 0 22px">
   <a href="/admin" style="font-size:11px;color:#cbd5e1;opacity:.5;text-decoration:none" onmouseover="this.style.opacity='1'" onmouseout="this.style.opacity='.5'">运营后台入口</a>
