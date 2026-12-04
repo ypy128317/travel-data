@@ -5,13 +5,27 @@
 (function (global) {
   'use strict';
 
-  const POLL_MS = 15000;
+  // 未读数轮询间隔。默认 30s 已足够（通知不是秒级业务），
+  // 且页面在后台时完全暂停，避免多标签页叠加把服务器连接池打满。
+  const POLL_MS = 30000;
   let cfg = null;
   let unread = 0;
   let items = [];
   let panelOpen = false;
   let timer = null;
   let stylesInjected = false;
+
+  // 页面是否在前台：后台标签页不轮询，回到前台立即补一次
+  function pageVisible() {
+    return document.visibilityState !== 'hidden';
+  }
+  function startTimer() {
+    if (timer) clearInterval(timer);
+    timer = setInterval(refreshUnread, POLL_MS);
+  }
+  function stopTimer() {
+    if (timer) { clearInterval(timer); timer = null; }
+  }
 
   const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -119,6 +133,7 @@
 
   async function refreshUnread() {
     if (!cfg || (cfg.token && !cfg.token())) return;
+    if (!pageVisible()) return;   // 后台标签页不发请求
     try {
       const d = await req('/notifications/unread');
       unread = Number(d.unreadCount || 0);
@@ -181,8 +196,12 @@
       if (panelOpen && w && !w.contains(e.target)) setPanel(false);
     });
     badge();
-    if (timer) clearInterval(timer);
-    timer = setInterval(refreshUnread, POLL_MS);
+    // 可见性变化时启停轮询：切走暂停、切回立即刷新一次再恢复定时
+    document.addEventListener('visibilitychange', () => {
+      if (pageVisible()) { refreshUnread(); startTimer(); }
+      else stopTimer();
+    });
+    startTimer();
     refreshUnread();
   }
 

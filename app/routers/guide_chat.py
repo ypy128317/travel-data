@@ -16,6 +16,7 @@ from ..guide_chat_service import (
     send_message,
     unread_summary,
 )
+from ..utils import ttl_cache, ttl_invalidate, ttl_set
 router = APIRouter(prefix="/api/v1", tags=["guide-chat"])
 
 
@@ -96,7 +97,7 @@ def post_customer_message(
             booking_id,
             current_user_id,
         )
-        return send_message(
+        result = send_message(
             cursor,
             booking,
             conversation,
@@ -104,18 +105,28 @@ def post_customer_message(
             actor_id=current_user_id,
             content=body.content,
         )
+    # 新消息到达，立即失效聊天未读缓存，让对方下次轮询就能看到
+    ttl_invalidate("chat_unread:")
+    return result
 
 
 @router.get("/guide-chat/unread")
 def get_customer_unread(
     current_user_id: Annotated[int, Depends(get_login_user_id)],
 ) -> dict[str, Any]:
+    # 3 秒 TTL：多标签页轮询时只查一次库
+    key = f"chat_unread:customer:{current_user_id}"
+    hit, cached = ttl_cache(key, ttl=3.0)
+    if hit:
+        return cached
     with db_cursor() as (_, cursor):
-        return unread_summary(
+        result = unread_summary(
             cursor,
             actor_role="customer",
             actor_id=current_user_id,
         )
+    ttl_set(key, result)
+    return result
 
 
 @router.get("/guide-portal/chat/bookings/{bookingId}")
@@ -145,7 +156,7 @@ def post_guide_message(
             booking_id,
             guide_id,
         )
-        return send_message(
+        result = send_message(
             cursor,
             booking,
             conversation,
@@ -153,15 +164,23 @@ def post_guide_message(
             actor_id=guide_id,
             content=body.content,
         )
+    ttl_invalidate("chat_unread:")
+    return result
 
 
 @router.get("/guide-portal/chat/unread")
 def get_guide_unread(
     guide_id: Annotated[int, Depends(get_guide_id)],
 ) -> dict[str, Any]:
+    key = f"chat_unread:guide:{guide_id}"
+    hit, cached = ttl_cache(key, ttl=3.0)
+    if hit:
+        return cached
     with db_cursor() as (_, cursor):
-        return unread_summary(
+        result = unread_summary(
             cursor,
             actor_role="guide",
             actor_id=guide_id,
         )
+    ttl_set(key, result)
+    return result

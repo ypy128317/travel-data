@@ -123,17 +123,21 @@ createApp({
     }
 
     async function loadChatUnread() {
+      if (document.visibilityState === 'hidden') return;   // 后台标签页不轮询
       const d = await gapi('/chat/unread');
       chatUnread.value = d && d.perBooking ? d.perBooking : {};
     }
     function startChatUnreadPolling() {
       clearInterval(unreadTimer);
-      unreadTimer = setInterval(loadChatUnread, 10000);
+      // 未读轮询 30s（原 10s）：导游端通常长时间挂着页面，过密轮询会把
+      // 1.7G 小内存机器的连接池和 IO 打满，导致整站卡死。
+      unreadTimer = setInterval(loadChatUnread, 30000);
     }
     function unreadFor(b) { return Number(chatUnread.value[String(b.bookingId)] || 0); }
 
     async function refreshChat() {
       if (!chatBooking.value) return;
+      if (document.visibilityState === 'hidden') return;   // 后台标签页不拉聊天
       const d = await gapi('/chat/bookings/' + chatBooking.value.bookingId);
       if (!d || d.detail) {
         chatError.value = d?.detail || '聊天加载失败';
@@ -154,7 +158,8 @@ createApp({
       chatMessages.value = [];
       await refreshChat();
       clearInterval(chatTimer);
-      chatTimer = setInterval(refreshChat, 5000);
+      // 聊天刷新 10s（原 5s）：消息本身有发送即刷新，轮询只做兜底
+      chatTimer = setInterval(refreshChat, 10000);
     }
     function closeChat() {
       chatOpen.value = false;
@@ -198,7 +203,15 @@ createApp({
     function start(b) { act(b, 'start', { reply: '服务已开始' }, '已开始服务'); }
     function complete(b) { act(b, 'complete', { reply: '服务已完成，感谢同行！' }, '🏁 服务完成，进入待结算'); }
 
+    // 切回前台时补一次数据（后台期间暂停了轮询）
+    function onVisibilityChange() {
+      if (document.visibilityState === 'visible' && logged.value) {
+        loadChatUnread();
+        if (chatBooking.value) refreshChat();
+      }
+    }
     onMounted(async () => {
+      document.addEventListener('visibilitychange', onVisibilityChange);
       if (sessionStorage.getItem(TOKEN_KEY)) {
         const me = await gapi('/me');
         if (me && me.guideId) {
@@ -207,7 +220,10 @@ createApp({
         } else sessionStorage.removeItem(TOKEN_KEY);
       }
     });
-    onBeforeUnmount(() => { clearInterval(chatTimer); clearInterval(unreadTimer); });
+    onBeforeUnmount(() => {
+      clearInterval(chatTimer); clearInterval(unreadTimer);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    });
 
     return {
       logged, lgNo, lgPass, lgErr, lgBusy, guide, current, pageTitle,

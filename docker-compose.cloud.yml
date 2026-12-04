@@ -35,6 +35,8 @@ services:
       timeout: 5s
       retries: 10
       start_period: 30s
+    # MySQL 上限 600M（buffer pool 已固定 128M），防止它和另外 3 个容器抢内存
+    mem_limit: 600m
 
   # ---------- 数据初始化（一次性，按需运行） ----------
   seeder:
@@ -109,6 +111,10 @@ services:
       - ./kb_data:/app/kb_data:ro
       # 前端静态目录挂载到宿主机，改 index.html / app.js / map_template.html 后刷新浏览器即生效
       - ./static:/app/app/static:ro
+    # 内存上限：1.7G 小机器上防止后端异常时吃光内存把整机拖死。
+    # 超出上限只会被 Docker OOM kill 并由 restart:always 自动重启，不影响宿主机与 MySQL。
+    mem_limit: 512m
+    memswap_limit: 512m
 
 volumes:
   mysql_data:

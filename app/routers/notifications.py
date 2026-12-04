@@ -11,7 +11,7 @@ from ..database import db_cursor, fetch_one
 from ..dependencies import AuthorizationHeader
 from ..errors import not_found, unauthorized
 from ..security import bearer_token, hash_session_token, resolve_auth_session
-from ..utils import local_now
+from ..utils import local_now, ttl_cache, ttl_invalidate, ttl_set
 
 router = APIRouter(prefix="/api", tags=["notifications"])
 
@@ -77,14 +77,21 @@ def list_notifications(
 @router.get("/notifications/unread")
 def get_unread_count(identity: Identity) -> dict[str, Any]:
     recipient_type, recipient_id = identity
+    # 3 秒 TTL：多标签页/多端同时轮询时只查一次库，降低小内存机器的连接与 IO 压力
+    cache_key = f"noti_unread:{recipient_type}:{recipient_id}"
+    hit, cached = ttl_cache(cache_key, ttl=3.0)
+    if hit:
+        return cached
     with db_cursor() as (_, cursor):
-        return {
+        result = {
             "unreadCount": ns.unread_count(
                 cursor,
                 recipient_type=recipient_type,
                 recipient_id=recipient_id,
             )
         }
+    ttl_set(cache_key, result)
+    return result
 
 
 @router.post("/notifications/{notificationId}/read")
@@ -102,6 +109,7 @@ def read_notification(
         )
         if not ok:
             raise not_found("通知不存在或已读")
+        ttl_invalidate(f"noti_unread:{recipient_type}:{recipient_id}")
         return {"ok": True, "id": notification_id}
 
 
@@ -114,4 +122,5 @@ def read_all_notifications(identity: Identity) -> dict[str, Any]:
             recipient_type=recipient_type,
             recipient_id=recipient_id,
         )
+        ttl_invalidate(f"noti_unread:{recipient_type}:{recipient_id}")
         return {"ok": True, "changed": changed}

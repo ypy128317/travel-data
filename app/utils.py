@@ -138,3 +138,39 @@ def count_total(sql: str, params: Any | None = None) -> int:
     if row is None or row["total"] is None:
         return 0
     return int(row["total"])
+
+
+# ---------- 轻量进程内 TTL 缓存（用于未读数等高频只读接口） ----------
+import threading as _threading
+import time as _time
+
+_cache_lock = _threading.Lock()
+_cache_store: dict[str, tuple[float, Any]] = {}
+
+
+def ttl_cache(key: str, ttl: float = 3.0):
+    """返回 (hit, value)。未命中返回 (False, None)。
+
+    key 必须包含身份维度（如 recipient_type + recipient_id），避免不同用户串数据。
+    """
+    now = _time.monotonic()
+    with _cache_lock:
+        item = _cache_store.get(key)
+        if item is not None and now - item[0] < ttl:
+            return True, item[1]
+    return False, None
+
+
+def ttl_set(key: str, value: Any) -> None:
+    now = _time.monotonic()
+    with _cache_lock:
+        if len(_cache_store) > 2000:      # 简单防膨胀
+            _cache_store.clear()
+        _cache_store[key] = (now, value)
+
+
+def ttl_invalidate(prefix: str) -> None:
+    """按前缀失效（如用户读通知后立即清掉其 unread 缓存）。"""
+    with _cache_lock:
+        for k in [k for k in _cache_store if k.startswith(prefix)]:
+            _cache_store.pop(k, None)
