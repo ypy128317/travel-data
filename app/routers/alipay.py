@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import html
 from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import parse_qs
@@ -230,7 +231,7 @@ code{{background:#f1f5f9;padding:2px 8px;border-radius:6px;font-size:12px}}
 </style></head><body><div class="card">
 <div class="icon">{'✓' if success else '⏳'}</div>
 <h1>{title}</h1>
-<p>支付单号：<code>{out_trade_no or '-'}</code></p>
+<p>支付单号：<code>{html.escape(out_trade_no) if out_trade_no else '-'}</code></p>
 <p>{hint}</p>
 <a href="{voucher_url}">{link_text}</a>
 </div></body>{auto_jump}</html>"""

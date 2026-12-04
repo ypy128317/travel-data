@@ -66,7 +66,7 @@ jobs:
           echo "=== 运行时关键文件保护检查 ==="
           test -f .env     || { echo "::error::.env 丢失，停止部署"; exit 1; }
           test -d kb_data  || { echo "::error::kb_data 丢失，停止部署"; exit 1; }
-          test -d static   || { echo "::error::static 挂载卷丢失，停止部署"; exit 1; }
+          mkdir -p static  # static 是挂载卷、不入 git；首次部署必须能自动创建
           $GIT branch --set-upstream-to=origin/main main 2>/dev/null || true
 
       - name: 2. 同步前端到静态挂载卷
@@ -81,10 +81,18 @@ jobs:
         run: |
           set -e
           cd /opt/travel-data
-          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql notification_upgrade.sql guide_review_upgrade.sql; do
+          # 机器重启后 MySQL 可能未运行；先确保容器健康，再执行迁移。
+          docker compose -f docker-compose.cloud.yml up -d mysql
+          for i in $(seq 1 30); do
+            STATUS=$(docker compose -f docker-compose.cloud.yml ps -q mysql | xargs -r docker inspect -f '{{.State.Health.Status}}' 2>/dev/null || true)
+            [ "$STATUS" = "healthy" ] && break
+            sleep 2
+          done
+          [ "$STATUS" = "healthy" ] || { echo "::error::MySQL 未就绪，停止部署"; exit 1; }
+          for MIGRATION in auth_rbac_upgrade.sql alipay_refund_upgrade.sql notification_upgrade.sql guide_review_upgrade.sql coupon_validity_extend.sql review_photos_upgrade.sql guide_review_baseline.sql; do
             echo "=== 执行迁移: $MIGRATION ==="
             set +e
-            MIGRATION_OUTPUT=$(docker exec -i travel-mysql \
+            MIGRATION_OUTPUT=$(docker compose -f docker-compose.cloud.yml exec -T mysql \
               sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" --default-character-set=utf8mb4 travel' \
               < "sql/migrations/$MIGRATION" 2>&1)
             MIGRATION_STATUS=$?
@@ -99,17 +107,17 @@ jobs:
           # 用 stdin 管道传 SQL：-e "...'travel'..." 会被 sh -c 的单引号嵌套吃掉，
           # 变成 table_schema=travel（裸标识符）导致 Unknown column 报错、部署中断。
           COUNT=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='travel' AND table_name IN ('admin_accounts','auth_sessions','auth_login_audit');\n" \
-            | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
+            | docker compose -f docker-compose.cloud.yml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
           echo "登录权限表数量: $COUNT"
           test "$COUNT" = "3"
           # 校验支付宝退款升级字段已落地
           COLS=$(printf "SELECT COUNT(*) FROM information_schema.COLUMNS WHERE table_schema='travel' AND ((table_name='payments' AND column_name IN ('payment_channel','trade_no')) OR (table_name='refund_records' AND column_name IN ('alipay_refund_no','alipay_trade_no')));\n" \
-            | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
+            | docker compose -f docker-compose.cloud.yml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
           echo "支付宝退款字段数量: $COLS"
           test "$COLS" = "4"
           # 校验通知中心表已落地
           NOTI=$(printf "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema='travel' AND table_name='notifications';\n" \
-            | docker exec -i travel-mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
+            | docker compose -f docker-compose.cloud.yml exec -T mysql sh -c 'mysql -uroot -p"$MYSQL_ROOT_PASSWORD" -N')
           echo "通知中心表数量: $NOTI"
           test "$NOTI" = "1"
 

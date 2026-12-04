@@ -2,21 +2,27 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import uvicorn
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from .config import APP_PORT, AMAP_KEY, AMAP_SECURITY_CODE
 from .database import fetch_all, fetch_one
+from .dependencies import get_login_user_id
 from .routers import (
     admin,
+    agent,
     ai,
     alipay,
     auth,
+    coupons,
     guide_chat,
     guide_portal,
     guides,
@@ -39,16 +45,48 @@ app.include_router(orders.router)
 app.include_router(alipay.router)
 app.include_router(refunds.router)
 app.include_router(ai.router)
+app.include_router(agent.router)
 app.include_router(guides.router)
 app.include_router(guide_portal.router)
 app.include_router(guide_chat.router)
 app.include_router(admin.router)
 app.include_router(auth.router)
 app.include_router(notifications.router)
+app.include_router(coupons.router)
 
+logger = logging.getLogger(__name__)
+_maintenance_stop = threading.Event()
+
+
+def _order_maintenance_loop() -> None:
+    """每 5 分钟关闭超时支付单并把已结束行程终态化。"""
+    while not _maintenance_stop.is_set():
+        try:
+            closed = orders.close_expired_pending_orders()
+            finished = orders.finalize_ended_orders()
+            if closed.get("closedCount") or finished.get("finishedCount"):
+                logger.info("订单维护完成: %s %s", closed, finished)
+        except Exception:
+            logger.exception("订单维护任务执行失败")
+        if _maintenance_stop.wait(300):
+            break
+
+
+@app.on_event("startup")
+def start_order_maintenance() -> None:
+    _maintenance_stop.clear()
+    threading.Thread(
+        target=_order_maintenance_loop, name="order-maintenance", daemon=True
+    ).start()
+
+
+@app.on_event("shutdown")
+def stop_order_maintenance() -> None:
+    _maintenance_stop.set()
 
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
+app.mount("/images", StaticFiles(directory=STATIC_DIR / "images"), name="images")
 
 
 def _no_cache(resp: Response) -> Response:
@@ -72,6 +110,16 @@ def app_page() -> Response:
 @app.get("/app.js", tags=["meta"], include_in_schema=False)
 def app_script() -> Response:
     return _no_cache(FileResponse(STATIC_DIR / "app.js", media_type="application/javascript"))
+
+
+@app.get("/scenic-images.js", tags=["meta"], include_in_schema=False)
+def scenic_images_script() -> Response:
+    return _no_cache(
+        FileResponse(
+            STATIC_DIR / "scenic-images.js",
+            media_type="application/javascript",
+        )
+    )
 
 
 @app.get("/admin", tags=["meta"], include_in_schema=False)
@@ -152,7 +200,9 @@ def overview() -> dict[str, dict[str, int]]:
 
 
 @app.get("/api/meta/refundable-items", tags=["meta"], include_in_schema=False)
-def refundable_items(userId: int = 1) -> dict[str, list[dict]]:
+def refundable_items(
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+) -> dict[str, list[dict]]:
     """返回指定用户当前可申请的退款明细，供页面选择，避免手填无效 ID。"""
     rows = fetch_all(
         """
@@ -178,7 +228,7 @@ def refundable_items(userId: int = 1) -> dict[str, list[dict]]:
           AND (oi.sale_amount - COALESCE(r.total, 0)) > 0
         ORDER BY o.id, oi.id LIMIT 50
         """,
-        (userId,),
+        (current_user_id,),
     )
     result: list[dict] = []
     for row in rows:
@@ -202,7 +252,6 @@ class OrderSuggestBody(BaseModel):
     refId: int
     date: str
     returnDate: str | None = None
-    userId: int = 1
     # 展示给用户的具体SKU/舱位ID：传入后锁定该商品，保证展示价=实付价
     inventoryId: int | None = None
 
@@ -216,7 +265,10 @@ def _first_traveler(user_id: int) -> int | None:
 
 
 @app.post("/api/meta/order-suggest", tags=["meta"], include_in_schema=False)
-def order_suggest(body: OrderSuggestBody) -> dict[str, Any]:
+def order_suggest(
+    body: OrderSuggestBody,
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+) -> dict[str, Any]:
     """把搜索结果（商品类型+主表ID）转换为可直接下单的订单明细参数。"""
     t, rid, date = body.type, body.refId, body.date
     item: dict[str, Any] | None = None
@@ -305,7 +357,7 @@ def order_suggest(body: OrderSuggestBody) -> dict[str, Any]:
             )
         if row:
             dep_time = row["dep_time"].strftime("%Y-%m-%d %H:%M:%S")
-            traveler = _first_traveler(body.userId)
+            traveler = _first_traveler(current_user_id)
             item = {
                 "productTypeCode": product_type, "productId": row["pid"],
                 "productName": row["pname"], "quantity": 1,
@@ -315,10 +367,16 @@ def order_suggest(body: OrderSuggestBody) -> dict[str, Any]:
     elif t == "transfer":
         product_type = "transfer_service"
         row = fetch_one(
-            "SELECT id, service_name FROM transfer_services WHERE id=%s AND status_code='active'",
+            """SELECT s.id, s.service_name, MIN(r.price_amount) AS min_price
+               FROM transfer_services s
+               JOIN transfer_service_area_rules r
+                 ON r.transfer_service_id = s.id AND r.status_code='active'
+               WHERE s.id=%s AND s.status_code='active'
+               GROUP BY s.id, s.service_name""",
             (rid,),
         )
-        if row:
+        # 没有区域计价规则时不生成 0 元商品，避免"价格详询"的商品被误下单
+        if row and row.get("min_price") is not None and float(row["min_price"]) > 0:
             item = {
                 "productTypeCode": product_type, "productId": row["id"],
                 "productName": row["service_name"], "quantity": 1,

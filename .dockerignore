@@ -13,3 +13,7 @@ logs/
 tests/
 线路地图.html
 README.md
+archive/
+alipay_env.txt
+.alipay_tmp_private.pem
+.alipay_tmp_public.pem

@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from app.config import DEMO_PAYMENT_SIGNATURE
-
 
 def create_scenic_order(client, auth_headers, scenic_context):
     response = client.post(
@@ -42,7 +40,9 @@ def create_pending_payment(client, auth_headers, order_id):
 def mark_payment_success(client, payment_payload):
     response = client.post(
         "/api/v1/payments/callback",
-        headers={"X-Demo-Payment-Signature": DEMO_PAYMENT_SIGNATURE},
+        headers={
+            "X-Demo-Payment-Signature": payment_payload["paymentPayload"]["callbackToken"]
+        },
         json={
             "paymentNo": payment_payload["paymentNo"],
             "orderId": payment_payload["orderId"],

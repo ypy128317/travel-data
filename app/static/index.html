@@ -195,7 +195,14 @@
   .spot-thumb{width:92px;height:70px;object-fit:cover;border-radius:9px;flex:none;border:1px solid var(--line);background:#eef2f7;transition:.25s}
   .item:hover .spot-thumb{box-shadow:0 6px 16px -6px rgba(16,24,40,.45)}
   .detail-hero{width:100%;max-height:280px;object-fit:cover;border-radius:11px;margin-bottom:14px;display:block}
-  .ai-day-photo{width:100%;height:120px;object-fit:cover;border-radius:9px;margin:8px 0 4px;display:block}
+  .ai-day-photo{width:240px;height:165px;object-fit:contain;background:#f1f5f9;border-radius:9px;flex:none;display:block;cursor:zoom-in;border:1px solid var(--line);transition:.2s}
+  .ai-day-photo:hover{box-shadow:0 8px 20px -8px rgba(16,24,40,.5)}
+  .ai-day-main{display:flex;gap:16px;align-items:flex-start}
+  .ai-day-body{flex:1;min-width:0}
+  .img-lightbox{position:fixed;inset:0;background:rgba(15,23,42,.88);z-index:9999;display:none;align-items:center;justify-content:center;cursor:zoom-out;padding:24px}
+  .img-lightbox.show{display:flex}
+  .img-lightbox img{max-width:94vw;max-height:92vh;object-fit:contain;border-radius:12px;box-shadow:0 24px 80px rgba(0,0,0,.6)}
+  @media(max-width:820px){.ai-day-main{flex-direction:column}.ai-day-photo{width:100%;height:220px}}
   .kb-thumb{width:76px;height:58px;object-fit:cover;border-radius:8px;float:right;margin:2px 0 6px 12px;border:1px solid var(--line)}
   .price{color:var(--price);font-size:19px;font-weight:800;letter-spacing:-.3px}
   .price small{font-size:11px;font-weight:500;color:var(--muted)}
@@ -411,22 +418,20 @@
     <button class="active" data-panel="ai">AI 行程助手</button>
     <button data-panel="map">线路地图</button>
     <button data-panel="kb">旅游知识库</button>
-    <button data-panel="search">商品搜索</button>
     <button data-panel="trade">交易收银台</button>
     <button data-panel="guides">真人导游</button>
-    <button data-panel="member">会员中心</button>
+    <button data-panel="coupons">领券中心</button>
+    <button data-panel="fav">收藏与历史</button>
     <button data-panel="refund">售后退款</button>
   </nav>
   <span id="noti-slot"></span>
   <div id="auth-slot"><button class="auth-btn" onclick="openAuth()">🔑 登录 / 注册</button></div>
   <div class="flow" id="flow">
-    <div class="flow-step" data-fs="search"><span class="dot">1</span><span>选商品</span></div>
+    <div class="flow-step" data-fs="trade"><span class="dot">1</span><span>下单</span></div>
     <div class="flow-arrow">›</div>
-    <div class="flow-step" data-fs="trade"><span class="dot">2</span><span>下单</span></div>
+    <div class="flow-step" data-fs="pay"><span class="dot">2</span><span>支付</span></div>
     <div class="flow-arrow">›</div>
-    <div class="flow-step" data-fs="pay"><span class="dot">3</span><span>支付</span></div>
-    <div class="flow-arrow">›</div>
-    <div class="flow-step" data-fs="refund"><span class="dot">4</span><span>退款</span></div>
+    <div class="flow-step" data-fs="refund"><span class="dot">3</span><span>退款</span></div>
   </div>
   <div class="ctxbar" id="ctxbar"></div>
 </div></header>
@@ -542,30 +547,6 @@
   <div id="kb-result"></div>
 </section>
 
-<!-- ========== 商品搜索 ========== -->
-<section class="panel" id="panel-search">
-  <div class="hero"><h1>商品搜索与详情</h1><p>6 类出行商品的搜索、详情、房型 / 票种 / 定价查询，共 16 个只读接口。</p></div>
-  <div class="card">
-    <div class="tabs" id="tabs">
-      <button class="active" data-type="flight">机票</button>
-      <button data-type="hotel">酒店</button>
-      <button data-type="scenic">景点</button>
-      <button data-type="train">火车票</button>
-      <button data-type="bus">汽车票</button>
-      <button data-type="transfer">接送</button>
-    </div>
-    <div class="fields" id="fields"></div>
-    <div class="actions">
-      <button class="btn" id="btn-search">搜索</button>
-      <button class="btn ghost" id="btn-reset">重置</button>
-      <span class="api-tag" id="api-path"></span>
-    </div>
-  </div>
-  <div class="result-head"><h3>搜索结果</h3><span class="badge" id="result-count">—</span></div>
-  <div id="result" class="list"><div class="empty">点击“搜索”查看数据</div></div>
-  <div id="detail"></div>
-</section>
-
 <!-- ========== 交易演示 ========== -->
 <section class="panel" id="panel-trade">
   <div class="hero"><h1>交易全链路演示</h1><p>用真实数据走一遍：下单 → 支付 → 支付回调 → 查看订单。每一步都调用后端接口并真实落库。</p></div>
@@ -613,28 +594,52 @@
   </div>
 </section>
 
-<!-- ========== 会员中心 ========== -->
-<section class="panel" id="panel-member">
-  <div class="hero"><h1>会员中心</h1><p>用户资料、出行人增删改查、会员账户与积分流水，共 6 个接口。</p></div>
-  <div class="card">
-    <div class="fields"><div class="field"><label>用户 ID（X-User-Id）</label><input id="member-uid" value="1" type="number"></div>
-      <div class="field" style="display:flex;align-items:end"><button class="btn" id="btn-member-load">加载会员信息</button></div></div>
-  </div>
-  <div class="row2">
-    <div class="card"><h2>用户资料 <span class="api-tag">GET /api/v1/me</span></h2><div id="me-info" class="desc">加载后显示</div></div>
-    <div class="card"><h2>会员账户 <span class="api-tag">GET /api/v1/me/member-account</span></h2><div id="me-account" class="desc">加载后显示</div></div>
+<!-- ========== 领券中心 ========== -->
+<section class="panel" id="panel-coupons">
+  <div class="hero" style="--glow:245,158,11">
+    <h1>领券中心 <span class="api-tag">C 端营销闭环</span></h1>
+    <p>领取优惠券 → 查看我的券包 → 下单时自动用券。优惠券在下单环节按门槛自动抵扣，退款后券会退回券包。</p>
   </div>
   <div class="card">
-    <h2>出行人管理 <span class="api-tag">/api/v1/me/travelers</span></h2>
-    <p class="desc">列表 / 新增 / 修改 / 删除 四个接口</p>
-    <div class="actions" style="margin-top:0"><button class="btn sm" id="btn-trav-list">刷新列表</button><button class="btn sm ghost" id="btn-trav-add">新增出行人</button></div>
-    <div id="trav-form"></div>
-    <div id="trav-list" class="list" style="margin-top:12px"></div>
+    <h2>领券中心 <span class="api-tag">GET /api/v1/coupon-center/templates</span> <button class="btn sm ghost" style="margin-left:auto" onclick="loadCouponTemplates()">刷新</button></h2>
+    <p class="desc">登录后领取，每类券受总量与每人限领张数约束。</p>
+    <div id="coupon-template-list" class="list" style="margin-top:12px"></div>
   </div>
   <div class="card">
-    <h2>积分流水 <span class="api-tag">GET /api/v1/me/point-ledger</span></h2>
-    <div class="actions" style="margin-top:0"><button class="btn sm" id="btn-points">查询流水</button></div>
-    <div id="points-list" class="list" style="margin-top:12px"></div>
+    <h2>我的券包 <span class="api-tag">GET /api/v1/me/coupons</span> <button class="btn sm ghost" style="margin-left:auto" onclick="loadMyCoupons()">刷新</button></h2>
+    <div class="fields" style="margin-bottom:8px">
+      <div class="field"><label>状态筛选</label><select id="mycoupon-status" onchange="loadMyCoupons()"><option value="">全部</option><option value="available">可用</option><option value="used">已使用</option><option value="expired">已过期</option></select></div>
+    </div>
+    <div id="mycoupon-list" class="list"></div>
+  </div>
+  <div class="card">
+    <h2>活动列表 <span class="api-tag">GET /api/v1/promotions</span> <button class="btn sm ghost" style="margin-left:auto" onclick="loadPromotions()">刷新</button></h2>
+    <p class="desc">活动作为全场促销，满足条件时下单自动折扣，无需领券。</p>
+    <div id="promotion-list" class="list" style="margin-top:12px"></div>
+  </div>
+</section>
+
+<!-- ========== 收藏与历史 ========== -->
+<section class="panel" id="panel-fav">
+  <div class="hero" style="--glow:244,114,182">
+    <h1>收藏与历史 <span class="api-tag">本地持久化 · C 端辅助</span></h1>
+    <p>收藏 AI 行程商品、导游和攻略片段，记录最近的行程规划、知识库检索和 AI 提问，点一下就能重搜，不用重复输入。</p>
+  </div>
+  <div class="card">
+    <h2>⭐ 我的收藏 <span class="badge" id="fav-count">0</span>
+      <button class="btn sm ghost" style="margin-left:auto" onclick="loadFavorites()">刷新</button>
+      <button class="btn sm gray" onclick="clearFavorites()">清空</button>
+    </h2>
+    <p class="desc">在 AI 行程商品、导游卡片、知识库结果上点 ♡ 即可收藏；数据保存在本机浏览器，无需登录。</p>
+    <div id="fav-list" class="list" style="margin-top:12px"></div>
+  </div>
+  <div class="card">
+    <h2>🕘 最近搜索 <span class="badge" id="hist-count">0</span>
+      <button class="btn sm ghost" style="margin-left:auto" onclick="loadSearchHistory()">刷新</button>
+      <button class="btn sm gray" onclick="clearSearchHistory()">清空</button>
+    </h2>
+    <p class="desc">记录一句话规划、知识库检索和 AI 客服提问，点击条目自动回到对应面板并重新执行。</p>
+    <div id="history-list" class="list" style="margin-top:12px"></div>
   </div>
 </section>
 
@@ -770,7 +775,8 @@
     </div>
   </div>
 </div>
-<script src="/notify.js?v=20261202notify"></script>
-<script src="/app.js?v=20261203c"></script>
+<script src="/scenic-images.js?v=20261204fix1"></script>
+<script src="/notify.js?v=20261204fix1"></script>
+<script src="/app.js?v=20261204fix1"></script>
 </body>
 </html>

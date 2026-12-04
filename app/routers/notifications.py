@@ -10,7 +10,7 @@ from .. import notification_service as ns
 from ..database import db_cursor, fetch_one
 from ..dependencies import AuthorizationHeader
 from ..errors import not_found, unauthorized
-from ..security import bearer_token, resolve_auth_session
+from ..security import bearer_token, hash_session_token, resolve_auth_session
 from ..utils import local_now
 
 router = APIRouter(prefix="/api", tags=["notifications"])
@@ -48,7 +48,7 @@ def notification_identity(
         SELECT s.user_id FROM user_sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token = %s AND s.expires_at > %s AND u.status_code <> 'inactive'
         """,
-        (token, local_now()),
+        (hash_session_token(token), local_now()),
     )
     if row is not None:
         return "user", int(row["user_id"])

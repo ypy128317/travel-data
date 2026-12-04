@@ -58,9 +58,18 @@ createApp({
         logged.value = true;
         await loadAll();
         startChatUnreadPolling();
+        nextTick(() => setupNotify());
       } else {
         lgErr.value = d.detail || '登录失败，请检查工号和密码';
       }
+    }
+    function setupNotify() {
+      if (typeof window.initNotifyBell !== 'function') return;
+      window.initNotifyBell({
+        theme: 'dark',
+        token: () => sessionStorage.getItem(TOKEN_KEY) || '',
+        onOpen: (target) => openNotify(target),
+      });
     }
     async function doLogout() {
       await gapi('/logout', { method: 'POST' });
@@ -194,13 +203,7 @@ createApp({
         const me = await gapi('/me');
         if (me && me.guideId) {
           guide.value = me; logged.value = true; await loadAll(); startChatUnreadPolling();
-          if (typeof window.initNotifyBell === 'function') {
-            window.initNotifyBell({
-              theme: 'dark',
-              token: () => sessionStorage.getItem(TOKEN_KEY) || '',
-              onOpen: (target) => openNotify(target),
-            });
-          }
+          nextTick(() => setupNotify());
         } else sessionStorage.removeItem(TOKEN_KEY);
       }
     });

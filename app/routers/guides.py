@@ -476,6 +476,7 @@ class ReviewCreateRequest(BaseModel):
     rating: int = Field(ge=1, le=5, description="星级 1-5")
     comment: str = Field(default="", max_length=1000, description="评价内容")
     tags: list[str] | None = Field(default=None, description="评价标签，如 讲解专业/准时")
+    imageUrls: list[str] | None = Field(default=None, description="晒图 data URL，最多 3 张")
 
 
 @router.post("/guide-bookings/{bookingId}/review")
@@ -487,7 +488,14 @@ def create_guide_review(
     """游客对已完成的服务评价，一单一评；评价后重新计算导游评分。"""
     now = local_now()
     comment = (body.comment or "").strip()
-    tags_json = json.dumps(body.tags or [], ensure_ascii=False) if body.tags else None
+    tags_raw = [str(x) for x in (body.tags or [])][:5]
+    if any(len(x) > 20 for x in tags_raw):
+        raise bad_request("每个评价标签最多 20 个字符")
+    tags_json = json.dumps(tags_raw, ensure_ascii=False) if tags_raw else None
+    images = [str(x) for x in (body.imageUrls or []) if str(x).startswith("data:image/")][:3]
+    if any(len(x) > 400_000 for x in images):
+        raise bad_request("单张图片过大，请重新选择")
+    images_json = json.dumps(images, ensure_ascii=False) if images else None
 
     with db_cursor() as (_, cursor):
         cursor.execute(
@@ -514,9 +522,9 @@ def create_guide_review(
 
         cursor.execute(
             """INSERT INTO guide_reviews
-                   (booking_id, guide_id, user_id, order_id, rating, comment, tags,
+                   (booking_id, guide_id, user_id, order_id, rating, comment, tags, image_urls,
                     status_code, created_at, updated_at)
-               VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s)""",
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, 'active', %s, %s)""",
             (
                 booking_id,
                 guide_id,
@@ -525,24 +533,41 @@ def create_guide_review(
                 body.rating,
                 comment,
                 tags_json,
+                images_json,
                 now,
                 now,
             ),
         )
         review_id = int(cursor.lastrowid)
 
-        # 重新计算导游评分：只统计 active 评价，按评价数加权平均
+        # 评分 = 种子基线 + 真实评价加权，避免第一条评价把历史评分清零。
+        cursor.execute(
+            "SELECT base_rating, base_review_count FROM guides WHERE id = %s",
+            (guide_id,),
+        )
+        base_row = cursor.fetchone()
+        base_rating = float(base_row["base_rating"] or 5.00) if base_row else 5.00
+        base_count = int(base_row["base_review_count"] or 0) if base_row else 0
+
         cursor.execute(
             """SELECT COUNT(*) AS cnt, AVG(rating) AS avg_rating
                FROM guide_reviews WHERE guide_id = %s AND status_code = 'active'""",
             (guide_id,),
         )
         stat = cursor.fetchone()
-        review_count = int(stat["cnt"] or 0)
-        new_rating = round(float(stat["avg_rating"] or 0), 2)
+        real_count = int(stat["cnt"] or 0)
+        real_avg = float(stat["avg_rating"] or 0)
+        total_count = base_count + real_count
+        if total_count > 0:
+            new_rating = round(
+                (base_rating * base_count + real_avg * real_count) / total_count, 2
+            )
+        else:
+            new_rating = base_rating
+        new_rating = min(5.00, max(1.00, new_rating))
         cursor.execute(
             "UPDATE guides SET rating = %s, review_count = %s WHERE id = %s",
-            (new_rating, review_count, guide_id),
+            (new_rating, total_count, guide_id),
         )
 
     # 通知导游收到评价
@@ -569,6 +594,7 @@ def create_guide_review(
         "guideId": int(guide_id),
         "rating": body.rating,
         "comment": comment,
+        "imageUrls": images,
         "guideRating": new_rating,
         "guideReviewCount": review_count,
     }
@@ -581,7 +607,7 @@ def list_guide_reviews(
 ):
     """导游评价列表，用于展示评分明细。"""
     rows = fetch_all(
-        """SELECT r.rating, r.comment, r.tags, r.created_at, u.nickname
+        """SELECT r.rating, r.comment, r.tags, r.image_urls, r.created_at, u.nickname
            FROM guide_reviews r
            LEFT JOIN users u ON u.id = r.user_id
            WHERE r.guide_id = %s AND r.status_code = 'active'
@@ -594,6 +620,7 @@ def list_guide_reviews(
                 "rating": int(r["rating"]),
                 "comment": r["comment"],
                 "tags": _loads(r["tags"], []),
+                "imageUrls": _loads(r.get("image_urls"), []),
                 "createdAt": format_datetime(r["created_at"]),
                 "nickname": r["nickname"] or "游客",
             }
@@ -609,7 +636,7 @@ def get_my_review(
 ):
     """游客查询自己某笔预约的评价，用于前端回填"已评价"状态。"""
     row = fetch_one(
-        """SELECT r.rating, r.comment, r.tags, r.created_at
+        """SELECT r.rating, r.comment, r.tags, r.image_urls, r.created_at
            FROM guide_reviews r
            WHERE r.booking_id = %s AND r.user_id = %s AND r.status_code = 'active'""",
         (booking_id, current_user_id),
@@ -621,5 +648,6 @@ def get_my_review(
         "rating": int(row["rating"]),
         "comment": row["comment"],
         "tags": _loads(row["tags"], []),
+        "imageUrls": _loads(row.get("image_urls"), []),
         "createdAt": format_datetime(row["created_at"]),
     }

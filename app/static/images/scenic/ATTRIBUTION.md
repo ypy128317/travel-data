@@ -1,0 +1,71 @@
+# 景点图片来源
+
+以下图片按景点名称从 Wikipedia/Wikimedia Commons 获取并缓存到项目本地。
+公开演示使用前请根据各来源页面的许可要求保留署名；商业上线前请重新审核图片授权。
+
+| 景点 | 来源页面 | 图片文件 |
+|---|---|---|
+| 亚龙湾 | https://zh.wikipedia.org/wiki/%E4%BA%9A%E9%BE%99%E6%B9%BE | /images/scenic/map0001.jpg |
+| 蜈支洲岛 | https://zh.wikipedia.org/wiki/%E8%9C%88%E6%94%AF%E6%B4%B2%E5%B2%9B | /images/scenic/map0002.jpg |
+| 鹿回头 | https://zh.wikipedia.org/wiki/%E9%B9%BF%E5%9B%9E%E5%A4%B4 | /images/scenic/map0005.jpg |
+| 大理古城 | https://zh.wikipedia.org/wiki/%E5%A4%A7%E7%90%86%E5%8F%A4%E5%9F%8E | /images/scenic/map0007.jpg |
+| 洱海 | https://zh.wikipedia.org/wiki/%E6%B4%B1%E6%B5%B7 | /images/scenic/map0008.jpg |
+| 丽江古城 | https://zh.wikipedia.org/wiki/%E4%B8%BD%E6%B1%9F%E5%8F%A4%E5%9F%8E | /images/scenic/map0009.jpg |
+| 玉龙雪山 | https://zh.wikipedia.org/wiki/%E7%8E%89%E9%BE%99%E9%9B%AA%E5%B1%B1 | /images/scenic/map0010.jpg |
+| 滇池 | https://zh.wikipedia.org/wiki/%E6%BB%87%E6%B1%A0 | /images/scenic/map0012.jpg |
+| 泸沽湖 | https://zh.wikipedia.org/wiki/%E6%B3%B8%E6%B2%BD%E6%B9%96 | /images/scenic/map0013.jpg |
+| 中山路步行街 | https://zh.wikipedia.org/wiki/%E4%B8%AD%E5%B1%B1%E8%B7%AF_(%E5%8E%A6%E9%97%A8) | /images/scenic/map0014.jpg |
+| 环岛路 | https://zh.wikipedia.org/wiki/%E7%8E%AF%E5%B2%9B%E8%B7%AF_(%E5%8E%A6%E9%97%A8) | /images/scenic/map0017.jpg |
+| 南普陀寺 | https://zh.wikipedia.org/wiki/%E5%8D%97%E6%99%AE%E9%99%80%E5%AF%BA | /images/scenic/map0018.jpg |
+| 张家界国家森林公园 | https://zh.wikipedia.org/wiki/%E5%BC%B5%E5%AE%B6%E7%95%8C%E5%9C%8B%E5%AE%B6%E6%A3%AE%E6%9E%97%E5%85%AC%E5%9C%92 | /images/scenic/map0019.jpg |
+| 天门山 | https://zh.wikipedia.org/wiki/%E5%A4%A9%E9%97%A8%E5%B1%B1 | /images/scenic/map0020.jpg |
+| 武陵源 | https://zh.wikipedia.org/wiki/%E6%AD%A6%E9%99%B5%E6%BA%90%E9%A2%A8%E6%99%AF%E5%90%8D%E5%8B%9D%E5%8D%80 | /images/scenic/map0021.jpg |
+| 成都大熊猫繁育研究基地 | https://zh.wikipedia.org/wiki/%E6%88%90%E9%83%BD%E5%A4%A7%E7%86%8A%E7%8C%AB%E7%B9%81%E8%82%B2%E7%A0%94%E7%A9%B6%E5%9F%BA%E5%9C%B0 | /images/scenic/map0024.jpg |
+| 宽窄巷子 | https://zh.wikipedia.org/wiki/%E5%AE%BD%E7%AA%84%E5%B7%B7%E5%AD%90 | /images/scenic/map0025.jpg |
+| 锦里 | https://zh.wikipedia.org/wiki/%E9%94%A6%E9%87%8C | /images/scenic/map0027.jpg |
+| 春熙路 | https://zh.wikipedia.org/wiki/%E6%98%A5%E7%86%99%E8%B7%AF | /images/scenic/map0028.jpg |
+| 西湖 | https://zh.wikipedia.org/wiki/%E8%A5%BF%E6%B9%96 | /images/scenic/map0029.jpg |
+| 灵隐寺 | https://zh.wikipedia.org/wiki/%E7%81%B5%E9%9A%90%E5%AF%BA | /images/scenic/map0030.jpg |
+| 河坊街 | https://zh.wikipedia.org/wiki/%E6%B2%B3%E5%9D%8A%E8%A1%97 | /images/scenic/map0032.jpg |
+| 西溪湿地 | https://zh.wikipedia.org/wiki/%E8%A5%BF%E6%BA%AA%E6%BF%95%E5%9C%B0 | /images/scenic/map0033.jpg |
+| 雷峰塔 | https://zh.wikipedia.org/wiki/%E9%9B%B7%E5%B3%B0%E5%A1%94 | /images/scenic/map0034.jpg |
+| 故宫博物院 | https://zh.wikipedia.org/wiki/%E6%95%85%E5%AE%AB | /images/scenic/scenicreal0001.jpg |
+| 西柏坡景区 | https://zh.wikipedia.org/wiki/%E8%A5%BF%E6%9F%8F%E5%9D%A1%E9%95%87 | /images/scenic/scenicreal0002.jpg |
+| 山海关景区 | https://zh.wikipedia.org/wiki/%E5%B1%B1%E6%B5%B7%E5%85%B3 | /images/scenic/scenicreal0003.jpg |
+| 晋祠博物馆 | https://zh.wikipedia.org/wiki/%E6%99%8B%E7%A5%A0 | /images/scenic/scenicreal0004.jpg |
+| 呼和浩特大召历史文化旅游区 | https://zh.wikipedia.org/wiki/%E5%A4%A7%E5%8F%AC | /images/scenic/scenicreal0005.jpg |
+| 老虎滩海洋公园 | https://zh.wikipedia.org/wiki/%E8%80%81%E8%99%8E%E6%BB%A9%E6%B5%B7%E6%B4%8B%E5%85%AC%E5%9B%AD | /images/scenic/scenicreal0006.jpg |
+| 净月潭国家风景名胜区 | https://zh.wikipedia.org/wiki/%E5%87%80%E6%9C%88%E6%BD%AD | /images/scenic/scenicreal0007.jpg |
+| 哈尔滨冰雪大世界 | https://zh.wikipedia.org/wiki/%E5%93%88%E5%B0%94%E6%BB%A8%E5%86%B0%E9%9B%AA%E5%A4%A7%E4%B8%96%E7%95%8C | /images/scenic/scenicreal0008.jpg |
+| 东方明珠广播电视塔 | https://zh.wikipedia.org/wiki/%E4%B8%9C%E6%96%B9%E6%98%8E%E7%8F%A0%E5%B9%BF%E6%92%AD%E7%94%B5%E8%A7%86%E5%A1%94 | /images/scenic/scenicreal0009.jpg |
+| 中山陵园风景区 | https://zh.wikipedia.org/wiki/%E4%B8%AD%E5%B1%B1%E9%99%B5 | /images/scenic/scenicreal0010.jpg |
+| 西湖风景名胜区 | https://zh.wikipedia.org/wiki/%E8%A5%BF%E6%B9%96 | /images/scenic/scenicreal0011.jpg |
+| 鼓浪屿风景名胜区 | https://zh.wikipedia.org/wiki/%E9%BC%93%E6%B5%AA%E5%B1%BF | /images/scenic/scenicreal0012.jpg |
+| 滕王阁旅游区 | https://zh.wikipedia.org/wiki/%E6%BB%95%E7%8E%8B%E9%98%81 | /images/scenic/scenicreal0013.jpg |
+| 天下第一泉风景区 | https://zh.wikipedia.org/wiki/%E8%B6%B5%E7%AA%81%E6%B3%89 | /images/scenic/scenicreal0014.jpg |
+| 龙门石窟 | https://zh.wikipedia.org/wiki/%E9%BE%99%E9%97%A8%E7%9F%B3%E7%AA%9F | /images/scenic/scenicreal0015.jpg |
+| 黄鹤楼公园 | https://zh.wikipedia.org/wiki/%E9%BB%84%E9%B9%A4%E6%A5%BC | /images/scenic/scenicreal0016.jpg |
+| 岳麓山风景名胜区 | https://zh.wikipedia.org/wiki/%E5%B2%B3%E9%BA%93%E5%B1%B1 | /images/scenic/scenicreal0017.jpg |
+| 广州塔景区 | https://zh.wikipedia.org/wiki/%E5%B9%BF%E5%B7%9E%E5%A1%94 | /images/scenic/scenicreal0018.jpg |
+| 世界之窗 | https://zh.wikipedia.org/wiki/%E4%B8%96%E7%95%8C%E4%B9%8B%E7%AA%97_(%E6%B7%B1%E5%9C%B3) | /images/scenic/scenicreal0019.jpg |
+| 青秀山风景旅游区 | https://zh.wikipedia.org/wiki/%E9%9D%92%E7%A7%80%E5%B1%B1 | /images/scenic/scenicreal0020.jpg |
+| 象鼻山景区 | https://zh.wikipedia.org/wiki/%E8%B1%A1%E9%BC%BB%E5%B1%B1 | /images/scenic/scenicreal0021.jpg |
+| 海口火山口公园 | https://zh.wikipedia.org/wiki/%E6%B5%B7%E5%8F%A3%E7%9F%B3%E5%B1%B1%E7%81%AB%E5%B1%B1%E7%BE%A4%E5%9B%BD%E5%AE%B6%E5%9C%B0%E8%B4%A8%E5%85%AC%E5%9B%AD | /images/scenic/scenicreal0022.jpg |
+| 天涯海角游览区 | https://zh.wikipedia.org/wiki/%E5%A4%A9%E6%B6%AF%E6%B5%B7%E8%A7%92 | /images/scenic/scenicreal0023.jpg |
+| 武隆天生三桥景区 | https://zh.wikipedia.org/wiki/%E5%A4%A9%E7%94%9F%E4%B8%89%E6%A1%A5 | /images/scenic/scenicreal0024.jpg |
+| 都江堰景区 | https://zh.wikipedia.org/wiki/%E9%83%BD%E6%B1%9F%E5%A0%B0 | /images/scenic/scenicreal0025.jpg |
+| 黔灵山公园 | https://zh.wikipedia.org/wiki/%E9%BB%94%E7%81%B5%E5%B1%B1%E5%85%AC%E5%9B%AD | /images/scenic/scenicreal0026.jpg |
+| 昆明世博园 | https://zh.wikipedia.org/wiki/%E6%98%86%E6%98%8E%E4%B8%96%E7%95%8C%E5%9B%AD%E8%89%BA%E5%8D%9A%E8%A7%88%E5%9B%AD | /images/scenic/scenicreal0027.jpg |
+| 布达拉宫景区 | https://zh.wikipedia.org/wiki/%E5%B8%83%E8%BE%BE%E6%8B%89%E5%AE%AB | /images/scenic/scenicreal0028.jpg |
+| 大唐不夜城景区 | https://zh.wikipedia.org/wiki/%E5%A4%A7%E5%94%90%E4%B8%8D%E5%A4%9C%E5%9F%8E | /images/scenic/scenicreal0029.jpg |
+| 黄河风情线景区 | https://commons.wikimedia.org/wiki/File%3APeople%20playing%20by%20the%20Yellow%20River%20in%20Lanzhou%2C%20May%202024.jpg | /images/scenic/scenicreal0030.jpg |
+| 沈阳故宫 | https://zh.wikipedia.org/wiki/%E6%B2%88%E9%98%B3%E6%95%85%E5%AE%AB | /images/scenic/scenicreal0031.jpg |
+| 拙政园 | https://zh.wikipedia.org/wiki/%E6%8B%99%E6%94%BF%E5%9B%AD | /images/scenic/scenicreal0032.jpg |
+| 天一阁博物院 | https://zh.wikipedia.org/wiki/%E5%A4%A9%E4%B8%80%E9%98%81 | /images/scenic/scenicreal0033.jpg |
+| 三河古镇 | https://zh.wikipedia.org/wiki/%E4%B8%89%E6%B2%B3%E9%95%87_(%E8%82%A5%E8%A5%BF%E5%8E%BF) | /images/scenic/scenicreal0034.jpg |
+| 三坊七巷 | https://zh.wikipedia.org/wiki/%E4%B8%89%E5%9D%8A%E4%B8%83%E5%B7%B7 | /images/scenic/scenicreal0035.jpg |
+| 崂山风景区 | https://zh.wikipedia.org/wiki/%E5%B4%82%E5%B1%B1 | /images/scenic/scenicreal0036.jpg |
+| 橘子洲景区 | https://zh.wikipedia.org/wiki/%E6%A9%98%E5%AD%90%E6%B4%B2 | /images/scenic/scenicreal0037.jpg |
+| 塔尔寺景区 | https://zh.wikipedia.org/wiki/%E5%A1%94%E5%B0%94%E5%AF%BA | /images/scenic/scenicreal0038.jpg |
+| 沙湖景区 | https://commons.wikimedia.org/wiki/File%3A%E6%B2%99%E6%B9%96%E6%B2%99%E9%9B%95%20-%20panoramio.jpg | /images/scenic/scenicreal0039.jpg |
+| 天山大峡谷景区 | https://zh.wikipedia.org/wiki/%E5%A4%A9%E5%B1%B1%E5%A4%A7%E5%B3%A1%E8%B0%B7 | /images/scenic/scenicreal0040.jpg |

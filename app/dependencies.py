@@ -5,7 +5,7 @@ from fastapi import Depends, Header
 
 from .database import fetch_one
 from .errors import forbidden, unauthorized
-from .security import bearer_token, resolve_auth_session
+from .security import bearer_token, hash_session_token, resolve_auth_session
 from .utils import local_now
 
 
@@ -41,7 +41,7 @@ def _user_id_from_token(authorization: str | None) -> int | None:
     row = fetch_one(
         """SELECT s.user_id FROM user_sessions s JOIN users u ON u.id=s.user_id
            WHERE s.token=%s AND s.expires_at > %s AND u.status_code <> 'inactive'""",
-        (token, local_now()),
+        (hash_session_token(token), local_now()),
     )
     return int(row["user_id"]) if row else None
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from typing import Annotated, Any
 
 import httpx
@@ -16,6 +17,7 @@ from ..knowledge import KB
 from ..utils import fix_mojibake
 
 router = APIRouter(prefix="/api/ai", tags=["ai"])
+logger = logging.getLogger(__name__)
 
 
 def _kb_city(city: str) -> str | None:
@@ -358,7 +360,9 @@ def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, 
         SELECT t.id AS refId, s.id AS scenicSpotId,
                CONCAT(s.scenic_name,'-',t.ticket_type_name) AS name,
                lp.price AS price, s.rating_code AS rating,
-               s.tag_payload, s.address, s.latitude, s.longitude
+               s.tag_payload, s.address, s.latitude, s.longitude,
+               DATE_FORMAT(s.open_time,'%%H:%%i') AS open_time,
+               DATE_FORMAT(s.close_time,'%%H:%%i') AS close_time
         FROM scenic_ticket_types t
         JOIN scenic_spots s ON s.id=t.scenic_spot_id AND s.status_code='active'
         JOIN (
@@ -379,6 +383,9 @@ def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, 
                 "price": float(s["price"]), "rating": s.get("rating"),
                 "tags": _as_list(s.get("tag_payload")), "address": s.get("address"),
                 "type": "scenic",
+                # 开放时间：携程式行程卡片要展示（如 09:00-16:30）
+                "openTime": (s.get("open_time") or "") + "-" + (s.get("close_time") or "")
+                            if s.get("open_time") else "",
                 # 地图打点用真实数据库坐标，避免靠城市硬编码/地理编码猜位置
                 "scenicSpotId": s.get("scenicSpotId"),
                 "latitude": float(s["latitude"]) if s.get("latitude") is not None else None,
@@ -388,18 +395,24 @@ def _collect_products(area_id: int, limit: int = 6) -> dict[str, list[dict[str, 
     # 接送服务
     transfers = fetch_all(
         """
-        SELECT id AS refId, service_name AS name, service_type_code, vehicle_type_code,
-               passenger_capacity
-        FROM transfer_services WHERE area_id=%s AND status_code='active'
-        ORDER BY id LIMIT 4
+        SELECT s.id AS refId, s.service_name AS name, s.service_type_code, s.vehicle_type_code,
+               s.passenger_capacity, MIN(r.price_amount) AS min_price
+        FROM transfer_services s
+        LEFT JOIN transfer_service_area_rules r
+          ON r.transfer_service_id = s.id AND r.status_code='active'
+        WHERE s.area_id=%s AND s.status_code='active'
+        GROUP BY s.id, s.service_name, s.service_type_code, s.vehicle_type_code, s.passenger_capacity
+        ORDER BY s.id LIMIT 4
         """,
         (area_id,),
     )
     for t in transfers:
+        price = float(t["min_price"]) if t.get("min_price") is not None else None
         result["transfers"].append(
             {
-                "refId": t["refId"], "name": t["name"], "price": 0,
-                "tags": [t.get("service_type_code"), t.get("vehicle_type_code")],
+                "refId": t["refId"], "name": t["name"], "price": price,
+                "tags": [t.get("service_type_code"), t.get("vehicle_type_code")]
+                        + ([] if price and price > 0 else ["价格需咨询"]),
                 "type": "transfer",
             }
         )
@@ -557,6 +570,76 @@ def _fallback_plan(req: PlanRequest, products: dict[str, list[dict[str, Any]]]) 
     }
 
 
+def _spot_core(name: str) -> str:
+    """提取景点核心名，用于叙述匹配与去重。
+    例：'都江堰景区-学生票' / '都江堰景区门票（成人票）' -> '都江堰'
+    """
+    s = str(name or "").strip()
+    for sep in ("-", "－", "—", "（", "(", "(", ")"):
+        if sep in s:
+            s = s.split(sep)[0]
+            break
+    for suf in ("景区门票", "风景区门票", "风景名胜区门票", "门票", "风景名胜区", "风景区", "景区"):
+        if s.endswith(suf) and len(s) > len(suf) + 1:
+            s = s[: -len(suf)]
+            break
+    return s.strip()
+
+
+def _align_route_order(data: dict[str, Any]) -> dict[str, Any]:
+    """兜底校正：让当天商品顺序 = 文字里景点首次出现顺序，并去掉重复景点。
+
+    地图完全按 recommendations 顺序连线。AI 有时文字写 A→B、商品却给 B→A，
+    或把同一景点两个票型都塞进来导致来回折返。这里在返回前强行对齐。
+    """
+    for day in data.get("days_plan") or []:
+        if not isinstance(day, dict):
+            continue
+        recs = day.get("recommendations") or []
+        if not isinstance(recs, list) or len(recs) < 2:
+            continue
+        narrative = " ".join(str(day.get(k) or "") for k in ("morning", "afternoon", "evening"))
+        # 1) 去重：同一景点（核心名相同 / scenicSpotId 相同，或一个是另一个的子串）只保留首次
+        dedup: list[dict[str, Any]] = []
+        seen_names: list[str] = []
+        seen_ids: set[Any] = set()
+        for r in recs:
+            if not isinstance(r, dict):
+                continue
+            core = _spot_core(r.get("name"))
+            sid = r.get("scenicSpotId")
+            if sid is not None and sid in seen_ids:
+                continue
+            hit = False
+            for old in seen_names:
+                if core and old and (core == old or core in old or old in core):
+                    hit = True
+                    break
+            if hit:
+                continue
+            if core:
+                seen_names.append(core)
+            if sid is not None:
+                seen_ids.add(sid)
+            dedup.append(r)
+        # 2) 按叙述中首次出现位置排序；没在文字里出现的保持原相对顺序、放最后
+        indexed = list(enumerate(dedup))
+
+        def sort_key(item: tuple[int, dict[str, Any]]) -> tuple[int, int]:
+            i, r = item
+            core = _spot_core(r.get("name"))
+            pos = narrative.find(core) if core else -1
+            if pos < 0 and core:
+                # 文字里写简称时再找一次（如"熊猫基地" vs "成都大熊猫繁育研究基地"）
+                short = core.replace("风景区", "").replace("景区", "").replace("公园", "")
+                if len(short) >= 2:
+                    pos = narrative.find(short)
+            return (pos if pos >= 0 else 10**6, i)
+
+        day["recommendations"] = [r for _, r in sorted(indexed, key=sort_key)]
+    return data
+
+
 def _force_day_count(data: dict[str, Any], req: PlanRequest,
                      products: dict[str, list[dict[str, Any]]]) -> dict[str, Any]:
     """兜底校正：无论 AI 返回几天，都强制 days_plan 恰好为 req.days 天。"""
@@ -591,7 +674,7 @@ SYSTEM_PROMPT = """你是一位专业旅游规划师。基于我提供的真实�
   "days_plan": [
     {"day":1,"title":"第1天主题","morning":"上午安排","afternoon":"下午安排","evening":"晚上安排",
      "recommendations":[{"refId":商品ID,"name":"商品名","type":"hotel/scenic/transfer","price":数字,
-       "scenicSpotId":景点ID,"latitude":纬度,"longitude":经度}]}
+       "scenicSpotId":景点ID,"latitude":纬度,"longitude":经度,"openTime":"09:00-17:00","visitMinutes":建议游玩分钟数}]}
   ],
   "hotels":[{"refId":商品ID,"name":"酒店名","type":"hotel","price":数字}],
   "estimated_cost": 预估总花费数字,
@@ -616,7 +699,10 @@ SYSTEM_PROMPT = """你是一位专业旅游规划师。基于我提供的真实�
    识别出的需求必须真正体现在 days_plan 的安排里（adjusted 要与行程一致），不能只说不做。
 1. 我会提供两类素材：【平台商品】(含可下单的 refId/价格) 和【旅游攻略知识】(景点特色、线路安排、交通美食等经验)。
 2. recommendations 和 hotels 中的 refId、name、price 必须来自【平台商品】，不得编造；若某类商品为空则给空数组。
-2b. recommendations 中 type=scenic 的商品必须原样带上平台商品里的 scenicSpotId、latitude、longitude，不要编造或估算坐标；地图要用这些真实坐标打点。
+2b. recommendations 中 type=scenic 的商品必须原样带上平台商品里的 scenicSpotId、latitude、longitude，不要编造或估算坐标；地图要用这些真实坐标打点。若平台商品提供了 openTime，必须原样带回（行程卡片要展示开放时间）；visitMinutes 填该景点建议游玩分钟数（按常识估，如博物馆90、大型景区180-480）。
+2c. 【硬性·顺序一致】每天 recommendations 里 scenic 的先后顺序，必须与该天 morning/afternoon/evening 文字中景点【首次出现的先后顺序】完全一致——文字先写熊猫基地就先列熊猫基地，后写都江堰就后列都江堰。地图完全按 recommendations 顺序连线打点，顺序不一致会导致"文字讲 A→B、地图却画 B→A"的严重错误。
+2d. 【硬性·同点不重复】同一个景点（含同一景点的不同票型，如"都江堰景区-学生票"与"都江堰景区-成人票"）在一天的 recommendations 里只能出现一次；选一个最合适的票型即可。严禁把同一景点拆成多站，否则地图会来回折返、里程翻倍。
+2e. 【硬性·文图一致】morning/afternoon/evening 文字里提到的【每一个景点名】，都必须且只能来自当天 recommendations 里已有的商品景点（可以用简称，如商品"成都大熊猫繁育研究基地"文字里写"熊猫基地"）。严禁在文字里出现 recommendations 之外的景点（若当天商品里没有"玉林路""人民公园"，文字里就不许写它们）。这样文字讲的每个地方，地图上都恰好有一个对应的点，用户才不会觉得"讲的和画的对不上"。
 3. 每天的具体安排、游览顺序、体验亮点、注意事项，要充分吸收【旅游攻略知识】，让行程有理有据、有画面感。
 4. references 填写你实际参考过的攻略出处（就是【】里"出处:"后的文件名），没有则空数组。
 5. 控制总费用尽量不超过预算，结合用户偏好。
@@ -684,7 +770,10 @@ async def ai_plan(req: PlanRequest) -> dict[str, Any]:
             [
                 {"role": "system", "content": SYSTEM_PROMPT},
                 {"role": "user", "content": context},
-            ]
+            ],
+            # 每天的 days_plan + recommendations 约需 400 token，按天数动态给足，
+            # 避免 5 日行程 JSON 被默认 1200 截断导致 JSONDecodeError 降级。
+            max_tokens=1200 + req.days * 400,
         )
         data = json.loads(content)
         data["city"] = req.city
@@ -721,6 +810,8 @@ async def ai_plan(req: PlanRequest) -> dict[str, Any]:
         data["inferred_needs"] = inferred
         # 硬性校正：保证返回的天数严格等于用户请求天数
         data = _force_day_count(data, req, products)
+        # 硬性校正：商品顺序对齐文字叙述顺序 + 去除重复景点（地图按此顺序连线）
+        data = _align_route_order(data)
         return data
     except Exception as exc:  # 超时 / 解析失败 / 额度问题 → 降级
         fb = _fallback_plan(req, products)
@@ -804,8 +895,9 @@ async def ai_chat(
             "ok": True, "answer": answer, "ai_powered": True,
             "kb_sources": kb_sources, "accountScoped": account_scoped,
         }
-    except Exception as exc:
-        return {"ok": False, "answer": f"AI 服务暂时不可用：{exc}", "ai_powered": False}
+    except Exception:
+        logger.exception("AI 客服调用失败")
+        return {"ok": False, "answer": "AI 服务暂时不可用，请稍后重试", "ai_powered": False}
 
 
 # ==================== 多轮对话式改行程 ====================
@@ -961,8 +1053,9 @@ async def ai_guide(req: GuideRequest) -> dict[str, Any]:
     try:
         answer = await _call_qwen(messages, max_tokens=500, json_mode=False)
         return {"ok": True, "answer": answer, "spot": req.spot, "ai_powered": True, "kb_sources": sources}
-    except Exception as exc:
-        return {"ok": False, "answer": f"讲解服务暂时不可用：{exc}", "ai_powered": False}
+    except Exception:
+        logger.exception("景点讲解调用失败")
+        return {"ok": False, "answer": "讲解服务暂时不可用，请稍后重试", "ai_powered": False}
 
 
 # ==================== 多人偏好协作规划（差异化亮点） ====================
@@ -991,7 +1084,7 @@ GROUP_SYSTEM_PROMPT = """你是一位擅长协调多人出行诉求的专业旅�
   "days_plan": [
     {"day":1,"title":"第1天主题","morning":"上午安排","afternoon":"下午安排","evening":"晚上安排",
      "recommendations":[{"refId":商品ID,"name":"商品名","type":"hotel/scenic/transfer","price":数字,
-       "scenicSpotId":景点ID,"latitude":纬度,"longitude":经度}]}
+       "scenicSpotId":景点ID,"latitude":纬度,"longitude":经度,"openTime":"09:00-17:00","visitMinutes":建议游玩分钟数}]}
   ],
   "hotels":[{"refId":商品ID,"name":"酒店名","type":"hotel","price":数字}],
   "estimated_cost": 预估总花费数字,

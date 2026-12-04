@@ -63,7 +63,12 @@ class DBInit:
             f.write(code)
 
     async def init_db(self, db_sql_orm: list[tuple], max_workers: int = 5):
-        """初始化数据库并导入数据"""
+        """初始化数据库并导入数据（会 DROP 库，必须显式确认）"""
+        if os.environ.get("ALLOW_DESTRUCTIVE_INIT") != "1":
+            raise RuntimeError(
+                "init_db 会先 DROP DATABASE。local_run.py 把云端 MySQL 映射到本机 3306，"
+                "误执行会删生产库。确认要重建本地库时请显式设置 ALLOW_DESTRUCTIVE_INIT=1。"
+            )
         logger.info(f"开始初始化数据库 {[db_name for db_name, _, _ in db_sql_orm]}")
         semaphore = asyncio.Semaphore(max_workers)  # 信号量控制并发
 

@@ -209,6 +209,7 @@ createApp({
         sessionStorage.setItem(TOKEN_KEY, d.token);
         sessionStorage.setItem(USER_KEY, d.displayName || d.username || lgUser.value.trim());
         enter();
+        nextTick(() => setupNotify());
       } else lgErr.value = d.detail || d.message || '登录失败，请重试';
     }
     async function doLogout() {
@@ -237,6 +238,17 @@ createApp({
       who.value = sessionStorage.getItem(USER_KEY) || 'admin';
       logged.value = true;
       nextTick(() => go('dash'));
+    }
+    function setupNotify() {
+      if (typeof window.initNotifyBell !== 'function') return;
+      window.initNotifyBell({
+        theme: 'dark',
+        token: () => sessionStorage.getItem(TOKEN_KEY) || '',
+        onOpen: (target) => {
+          const t = String(target || '');
+          if (t.indexOf('admin:') === 0) go(t.slice(6));
+        },
+      });
     }
 
     /* ---------- 导航切换 ---------- */
@@ -313,7 +325,7 @@ createApp({
         return;
       }
       await loadRefunds();
-      if (typeof loadOverview === 'function') await loadOverview();
+      if (typeof loadDash === 'function') await loadDash();
       let msg = label + '成功：退款申请 #' + id;
       if (action === 'approve' && d && d.refundChannel === 'alipay_sandbox') {
         msg += '\n支付宝沙箱退款已提交，退款单号：' + (d.alipayRefundNo || '') +
@@ -362,16 +374,7 @@ createApp({
       if (!me.ok) return;
       sessionStorage.setItem(USER_KEY, me.displayName || me.username || '管理员');
       enter();
-      if (typeof window.initNotifyBell === 'function') {
-        window.initNotifyBell({
-          theme: 'dark',
-          token: () => sessionStorage.getItem(TOKEN_KEY) || '',
-          onOpen: (target) => {
-            const t = String(target || '');
-            if (t.indexOf('admin:') === 0) go(t.slice(6));
-          },
-        });
-      }
+      nextTick(() => setupNotify());
     });
 
     return {

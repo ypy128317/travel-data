@@ -12,3 +12,6 @@ sqlalchemy>=2.0.49
 rich>=14.2.0
 uvicorn>=0.34.0
 tzdata>=2026.2
+# 智能编排层（LangGraph + 多 Agent + MCP Server）
+langgraph>=1.2.0
+mcp>=1.30.0,<2

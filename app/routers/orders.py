@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 from datetime import datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
@@ -8,7 +10,7 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Depends, Header, Path, Query
 from pydantic import BaseModel, Field
 
-from ..config import DEMO_PAYMENT_SIGNATURE
+from ..config import DEMO_PAYMENT_SECRET
 from ..database import db_cursor, fetch_all, fetch_one
 from ..dependencies import get_login_user_id
 from ..errors import bad_request, conflict, not_found, unauthorized
@@ -50,6 +52,49 @@ CURRENCY_ENUM_DESC = "取值：CNY=人民币，USD=美元，HKD=港币。"
 CLIENT_TYPE_ENUM_DESC = "取值：app=App，web=Web站，miniapp=小程序，h5=H5页。"
 PAYMENT_CALLBACK_STATUS_CODES = {"success", "failed", "closed"}
 PAYMENT_EXPIRE_MINUTES = 15
+
+
+def _callback_amount(amount: Decimal) -> str:
+    return format(amount.quantize(Decimal("0.01"), rounding=ROUND_DOWN), ".2f")
+
+
+def _demo_callback_token(
+    payment_no: str, order_id: int, amount: Decimal, expire_at: datetime
+) -> str:
+    """为单次支付签发短期 HMAC 回调令牌，替代公开的固定演示签名。"""
+    expire_ts = int(expire_at.timestamp())
+    payload = f"{payment_no}|{order_id}|{_callback_amount(amount)}|{expire_ts}"
+    signature = hmac.new(
+        DEMO_PAYMENT_SECRET.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return f"{expire_ts}.{signature}"
+
+
+def _verify_demo_callback_token(
+    token: str | None,
+    payment_no: str,
+    order_id: int,
+    amount: Decimal,
+    now: datetime,
+) -> bool:
+    if not token:
+        return False
+    try:
+        expire_text, signature = token.split(".", 1)
+        expire_ts = int(expire_text)
+    except (ValueError, TypeError):
+        return False
+    if expire_ts < int(now.timestamp()):
+        return False
+    payload = f"{payment_no}|{order_id}|{_callback_amount(amount)}|{expire_ts}"
+    expected = hmac.new(
+        DEMO_PAYMENT_SECRET.encode("utf-8"),
+        payload.encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+    return hmac.compare_digest(signature, expected)
 
 
 class OrderCreateItem(BaseModel):
@@ -1214,6 +1259,50 @@ def close_expired_pending_orders(limit: int = 100) -> dict[str, int]:
     return {"closedCount": closed_count}
 
 
+def finalize_ended_orders(limit: int = 500) -> dict[str, int]:
+    """行程结束后把仍停留在 paid/in_progress 的订单终态化为 finished。"""
+    now = local_now()
+    finished_count = 0
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            """
+            SELECT o.id AS id, MAX(oi.travel_end_time) AS last_end
+            FROM orders o
+            JOIN order_items oi ON oi.order_id = o.id
+            WHERE o.status_code IN ('paid', 'in_progress')
+            GROUP BY o.id
+            HAVING last_end < %s
+               AND SUM(oi.status_code IN ('refunded', 'cancelled')) = 0
+            ORDER BY last_end ASC
+            LIMIT %s
+            """,
+            (now, limit),
+        )
+        rows = _cursor_fetchall_dicts(cursor)
+        for row in rows:
+            order_id = int(row["id"])
+            cursor.execute(
+                """
+                UPDATE order_items
+                SET status_code = 'completed', updated_at = %s
+                WHERE order_id = %s
+                  AND status_code IN ('paid', 'ticketed', 'in_progress')
+                  AND travel_end_time < %s
+                """,
+                (now, order_id, now),
+            )
+            cursor.execute(
+                """
+                UPDATE orders
+                SET status_code = 'finished', finalized_at = %s, updated_at = %s
+                WHERE id = %s AND status_code IN ('paid', 'in_progress')
+                """,
+                (row["last_end"], now, order_id),
+            )
+            finished_count += 1
+    return {"finishedCount": finished_count}
+
+
 @router.post("/orders")
 def create_order(
     body: OrderCreateRequest,
@@ -1916,6 +2005,12 @@ def pay_order(
         "paymentMethodCode": pending_payment["payment_method_code"],
         "paymentPayload": {
             "payToken": f"mock_pay_token_{pending_payment['id']}",
+            "callbackToken": _demo_callback_token(
+                str(pending_payment["payment_no"]),
+                order_id,
+                Decimal(str(pending_payment["amount"])),
+                expire_time,
+            ),
             "expireTime": format_datetime(expire_time),
             "clientType": body.clientType,
         },
@@ -1929,12 +2024,10 @@ def handle_payment_callback(
         str | None,
         Header(
             alias="X-Demo-Payment-Signature",
-            description="演示环境支付回调签名；默认值为 mock-payment-signature，可通过 DEMO_PAYMENT_SIGNATURE 环境变量覆盖。",
+            description="本次支付响应 paymentPayload.callbackToken 返回的短期 HMAC 令牌。",
         ),
     ] = None,
 ):
-    if payment_signature != DEMO_PAYMENT_SIGNATURE:
-        raise unauthorized("支付回调签名不合法")
     if body.statusCode not in PAYMENT_CALLBACK_STATUS_CODES:
         raise bad_request("statusCode 不合法")
     if body.paymentMethodCode not in PAYMENT_METHODS:
@@ -1943,6 +2036,10 @@ def handle_payment_callback(
         raise bad_request("支付成功回调必须传入 paidAt")
 
     now = local_now()
+    if not _verify_demo_callback_token(
+        payment_signature, body.paymentNo, body.orderId, body.amount, now
+    ):
+        raise unauthorized("支付回调签名不合法或已过期")
     paid_at = parse_datetime(body.paidAt, "paidAt") if body.paidAt is not None else None
     with db_cursor() as (_, cursor):
         cursor.execute(

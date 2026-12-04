@@ -41,3 +41,12 @@ test_tunnel.log
 alipay_env.txt
 
 verify_sign_in_container.py
+
+# ===== 归档的历史杂物（日志 / 临时脚本 / 公网工具 / 重复清单）=====
+archive/
+
+# ===== 前端依赖目录（npm 安装产物，不入库）=====
+node_modules/
+
+# ===== 答辩材料（PPT 工程与缓存，属于演示产物不是源码）=====
+答辩PPT/

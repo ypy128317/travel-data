@@ -14,7 +14,7 @@ def test_get_me_requires_user_header(client):
     response = client.get("/api/v1/me")
 
     assert response.status_code == 401
-    assert response.json()["detail"] == "缺少请求头 X-User-Id"
+    assert response.json()["detail"] == "请先登录后再操作"
 
 
 def test_get_travelers(client, auth_headers):

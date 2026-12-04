@@ -1,4 +1,5 @@
 import os
+import secrets
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -17,7 +18,21 @@ DB_CONFIG = {
 }
 
 APP_PORT = int(os.environ["APP_PORT"])
-DEMO_PAYMENT_SIGNATURE = os.environ.get("DEMO_PAYMENT_SIGNATURE", "mock-payment-signature")
+
+# 演示支付回调：不再使用所有客户端都知道的固定签名。
+# 每次发起支付由后端用该密钥签发一个带过期时间的 HMAC token，
+# 只有拿到本次支付响应的客户端才能完成回调。未配置时每个进程随机生成。
+DEMO_PAYMENT_SECRET = (
+    os.environ.get("DEMO_PAYMENT_SECRET")
+    or os.environ.get("DEMO_PAYMENT_SIGNATURE")
+    or secrets.token_hex(32)
+)
+
+# 短信验证码演示模式：默认不再把验证码回给客户端。
+# 仅答辩/本地演示时显式设置 SMS_DEV_CODE_ENABLED=1。
+SMS_DEV_CODE_ENABLED = os.environ.get("SMS_DEV_CODE_ENABLED", "0").strip() in {
+    "1", "true", "True", "yes", "YES",
+}
 
 # 通义千问（DashScope OpenAI 兼容模式）
 DASHSCOPE_API_KEY = os.environ.get("DASHSCOPE_API_KEY", "")

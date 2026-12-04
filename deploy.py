@@ -33,10 +33,23 @@ FRONTEND_FILES = [
     ("app/static/guide.html", "static/guide.html"),
     ("app/static/guide.js", "static/guide.js"),
     ("app/static/notify.js", "static/notify.js"),
+    ("app/static/scenic-images.js", "static/scenic-images.js"),
+]
+FRONTEND_DIRS = [
+    ("app/static/images", "static/images"),
 ]
 # 后端：打进镜像的 Python 源码（改动才需要重建）
 BACKEND_FILES = [
+    ("app/errors.py", "app/errors.py"),
+    ("app/utils.py", "app/utils.py"),
     ("app/routers/ai.py", "app/routers/ai.py"),
+    ("app/routers/agent.py", "app/routers/agent.py"),
+    ("app/agents/__init__.py", "app/agents/__init__.py"),
+    ("app/agents/state.py", "app/agents/state.py"),
+    ("app/agents/tools.py", "app/agents/tools.py"),
+    ("app/agents/nodes.py", "app/agents/nodes.py"),
+    ("app/agents/workflow.py", "app/agents/workflow.py"),
+    ("app/agents/mcp_server.py", "app/agents/mcp_server.py"),
     ("app/routers/auth.py", "app/routers/auth.py"),
     ("app/routers/guides.py", "app/routers/guides.py"),
     ("app/routers/guide_portal.py", "app/routers/guide_portal.py"),
@@ -48,6 +61,8 @@ BACKEND_FILES = [
     ("app/routers/refunds.py", "app/routers/refunds.py"),
     ("app/routers/admin.py", "app/routers/admin.py"),
     ("app/routers/notifications.py", "app/routers/notifications.py"),
+    ("app/routers/coupons.py", "app/routers/coupons.py"),
+    ("app/routers/products.py", "app/routers/products.py"),
     ("app/notification_service.py", "app/notification_service.py"),
     ("app/guide_dispatch_service.py", "app/guide_dispatch_service.py"),
     ("app/guide_chat_service.py", "app/guide_chat_service.py"),
@@ -68,6 +83,9 @@ BUILD_FILES = [
     ("sql/migrations/alipay_refund_upgrade.sql", "sql/migrations/alipay_refund_upgrade.sql"),
     ("sql/migrations/notification_upgrade.sql", "sql/migrations/notification_upgrade.sql"),
     ("sql/migrations/guide_review_upgrade.sql", "sql/migrations/guide_review_upgrade.sql"),
+    ("sql/migrations/coupon_validity_extend.sql", "sql/migrations/coupon_validity_extend.sql"),
+    ("sql/migrations/review_photos_upgrade.sql", "sql/migrations/review_photos_upgrade.sql"),
+    ("sql/migrations/guide_review_baseline.sql", "sql/migrations/guide_review_baseline.sql"),
 ]
 
 SSH_OPTS = [
@@ -120,6 +138,37 @@ def upload(files: list[tuple[str, str]], label: str) -> int:
     return n
 
 
+def upload_directories(
+    directories: list[tuple[str, str]],
+    label: str,
+) -> int:
+    uploaded = 0
+    for local_rel, remote_rel in directories:
+        local = ROOT / local_rel
+        if not local.exists():
+            print(f"  [跳过] 本地目录不存在: {local_rel}")
+            continue
+        remote_parent = f"{REMOTE_DIR}/{Path(remote_rel).parent.as_posix()}"
+        ssh(f"mkdir -p {remote_parent}", capture=True)
+        result = run(
+            [
+                "scp",
+                *SSH_OPTS,
+                "-r",
+                str(local),
+                f"{HOST}:{remote_parent}/",
+            ],
+            capture=True,
+        )
+        if result.returncode == 0:
+            print(f"  [OK] {local_rel} -> {remote_parent}/")
+            uploaded += 1
+        else:
+            print(f"  [失败] {local_rel}: {(result.stderr or '').strip()}")
+    print(f"{label}：成功上传 {uploaded} 个目录")
+    return uploaded
+
+
 def rebuild_backend() -> bool:
     step("4/5 重建并重启后端容器（这一步约 30-60 秒）")
     # 只重建 backend，不动 mysql，避免数据卷风险
@@ -136,7 +185,7 @@ def rebuild_backend() -> bool:
 
 def migrate_auth_database() -> bool:
     step("3/5 执行数据库升级（登录权限 + 支付宝退款 + 通知中心）")
-    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql", "notification_upgrade.sql", "guide_review_upgrade.sql"):
+    for migration in ("auth_rbac_upgrade.sql", "alipay_refund_upgrade.sql", "notification_upgrade.sql", "guide_review_upgrade.sql", "coupon_validity_extend.sql", "review_photos_upgrade.sql", "guide_review_baseline.sql"):
         r = ssh(
             "cd /opt/travel-data && "
             "docker compose -f docker-compose.cloud.yml exec -T mysql "
@@ -253,6 +302,7 @@ def main() -> int:
     if args.frontend:
         step("1/2 上传前端（挂载卷，刷新即生效）")
         upload(FRONTEND_FILES, "前端")
+        upload_directories(FRONTEND_DIRS, "前端图片")
         step("2/2 验证")
         ok = verify_only()
         print("\n" + ("✓ 前端已生效，验证通过" if ok else "✗ 验证异常"))
@@ -261,6 +311,7 @@ def main() -> int:
     # 全量部署
     step("1/5 上传前端（挂载卷，刷新即生效）")
     upload(FRONTEND_FILES, "前端")
+    upload_directories(FRONTEND_DIRS, "前端图片")
     step("2/5 上传后端 Python 源码 + 构建配置")
     upload(BACKEND_FILES, "后端")
     upload(BUILD_FILES, "构建配置")

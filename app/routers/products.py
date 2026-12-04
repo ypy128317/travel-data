@@ -44,7 +44,10 @@ def _loads(value: Any, default: Any):
         return default
     if isinstance(value, (dict, list)):
         return value
-    return json.loads(value)
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return default
 
 
 def _csv_or_none(values: list[str] | None) -> str | None:

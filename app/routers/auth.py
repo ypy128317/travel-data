@@ -5,8 +5,9 @@
 - 验证码 6 位数字，5 分钟有效，60 秒重发间隔，验证一次即失效，错误 5 次作废。
 - 演示环境无短信网关：验证码通过 devCode 直接返回并在页面提示（看代码里的 _dispatch_sms，接真实短信只改这一处）。
 - 短信登录即注册：未注册手机号验证通过后自动建号并送 100 积分。
-- 登录态存 user_sessions 表，token 由 secrets.token_urlsafe 生成，服务端可随时失效。
-- 现有接口的 X-User-Id 演示鉴权保持兼容，不强登录；新增 Authorization: Bearer <token> 优先。
+- 登录态存 user_sessions 表，token 由 secrets.token_urlsafe 生成，服务端可随时失效；
+  库中只保存 SHA-256 哈希，明文 token 仅返回给客户端一次，数据库泄露也无法直接重放。
+- X-User-Id 演示头已废弃，所有身份接口统一使用 Authorization: Bearer <token>。
 """
 from __future__ import annotations
 
@@ -32,10 +33,11 @@ from ..config import (
     ALIYUN_SMS_ACCESS_KEY_SECRET,
     ALIYUN_SMS_SIGN_NAME,
     ALIYUN_SMS_TEMPLATE_CODE,
+    SMS_DEV_CODE_ENABLED,
 )
 from ..database import db_cursor, fetch_one
 from ..errors import bad_request, conflict, unauthorized
-from ..security import hash_password, verify_password
+from ..security import hash_password, hash_session_token, verify_password
 from ..utils import local_now
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -161,8 +163,9 @@ def send_sms_code(body: SmsCodeBody) -> dict[str, Any]:
             _sms_codes.pop(phone, None)  # 发送失败就释放，用户可以立即重试
         raise bad_request("短信发送失败，请稍后重试")
     result = {"ok": True, "expiresIn": SMS_TTL, "resendIn": SMS_RESEND_SECONDS}
-    if not sms_real_enabled():
-        result["devCode"] = code  # 演示模式：页面直接显示验证码，方便答辩
+    if not sms_real_enabled() and SMS_DEV_CODE_ENABLED:
+        # 仅显式开启演示模式时才回显验证码；公网默认关闭，避免任意手机号账号接管。
+        result["devCode"] = code
     return result
 
 
@@ -215,7 +218,7 @@ def _create_session(user_id: int) -> str:
     with db_cursor() as (_, cursor):
         cursor.execute(
             "INSERT INTO user_sessions (token, user_id, expires_at, created_at) VALUES (%s,%s,%s,%s)",
-            (token, user_id, expires, now),
+            (hash_session_token(token), user_id, expires, now),
         )
     return token
 
@@ -307,7 +310,7 @@ def logout(authorization: Annotated[str | None, Header()] = None) -> dict[str, A
     token = _token_from_header(authorization)
     if token:
         with db_cursor() as (_, cursor):
-            cursor.execute("DELETE FROM user_sessions WHERE token=%s", (token,))
+            cursor.execute("DELETE FROM user_sessions WHERE token=%s", (hash_session_token(token),))
     return {"ok": True}
 
 
@@ -328,7 +331,7 @@ def resolve_token(authorization: str | None) -> dict[str, Any] | None:
     return fetch_one(
         """SELECT u.* FROM user_sessions s JOIN users u ON u.id=s.user_id
            WHERE s.token=%s AND s.expires_at > %s AND u.status_code <> 'inactive'""",
-        (token, local_now()),
+        (hash_session_token(token), local_now()),
     )
 
 
@@ -340,20 +343,24 @@ def me(authorization: Annotated[str | None, Header()] = None) -> dict[str, Any]:
     return _user_public(row)
 
 
+class ChangePasswordBody(BaseModel):
+    oldPassword: str = Field(description="当前密码")
+    newPassword: str = Field(description="新密码，至少 6 位")
+
+
 @router.post("/change-password")
 def change_password(
-    old_password: str,
-    new_password: str,
+    body: ChangePasswordBody,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
     row = resolve_token(authorization)
     if row is None:
         raise unauthorized("登录已过期，请重新登录")
-    if len(new_password) < 6:
+    if len(body.newPassword) < 6:
         raise bad_request("新密码至少 6 位")
-    if not verify_password(old_password, row.get("password_hash")):
+    if not verify_password(body.oldPassword, row.get("password_hash")):
         raise bad_request("原密码错误")
     with db_cursor() as (_, cursor):
-        cursor.execute("UPDATE users SET password_hash=%s WHERE id=%s", (hash_password(new_password), row["id"]))
+        cursor.execute("UPDATE users SET password_hash=%s WHERE id=%s", (hash_password(body.newPassword), row["id"]))
         cursor.execute("DELETE FROM user_sessions WHERE user_id=%s", (row["id"],))
     return {"ok": True, "message": "密码已修改，请重新登录"}

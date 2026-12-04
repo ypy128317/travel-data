@@ -98,31 +98,17 @@ class Layer5Generator(BaseGenerator):
         for template in templates:
             sample_size = min(len(users), RANDOM.randint(1200, 2600))
             sampled_users = RANDOM.sample(users, sample_size)
-            used_quota = max(1, int(sample_size * 0.22))
-            for sample_index, user in enumerate(sampled_users):
+            for user in sampled_users:
                 created_at = random_datetime_between(
                     max(template["created_at"], template["valid_from"] - timedelta(days=15)),
                     min(now, template["valid_from"]),
                 )
-                should_mark_used = sample_index < used_quota and template["valid_from"] <= now
-                if should_mark_used:
-                    status_code = "used"
-                    used_at = random_datetime_between(
-                        max(created_at, template["valid_from"]),
-                        min(template["valid_until"], now),
-                    )
-                    updated_at = used_at
-                elif template["valid_until"] < now:
+                # 这里只生成领取记录；"used" 必须由 layer6 的真实订单核销写入，
+                # 否则会产生没有 order_coupon_usages 的孤儿券。
+                if template["valid_until"] < now:
                     status_code = "expired"
                     used_at = None
                     updated_at = min(template["valid_until"], now)
-                elif RANDOM.random() < 0.18:
-                    status_code = "used"
-                    used_at = random_datetime_between(
-                        max(created_at, template["valid_from"]),
-                        min(template["valid_until"], now),
-                    )
-                    updated_at = used_at
                 else:
                     status_code = "available"
                     used_at = None
