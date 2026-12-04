@@ -151,17 +151,19 @@
     .card{padding:10px;margin-bottom:9px;border-radius:11px}
     .modebar{padding:8px;gap:8px}
     .status{margin-left:0;width:100%;text-align:left}
-    .fields{width:100%}
-    .field{flex:1;min-width:0}
+    .fields{width:100%;flex-direction:column;align-items:stretch;gap:9px}
+    .field{width:100%;flex:none;min-width:0}
     input#spots{min-width:0;width:100%}
     .stage{flex-direction:column;gap:9px}
-    #map-wrap{width:100%;height:60vh;min-height:320px;flex:none}
-    #timeline{width:100%;max-height:210px;display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;padding:0 0 6px}
+    #map-wrap{width:100%;height:50vh;min-height:300px;flex:none}
+    #timeline{width:100%;max-height:210px;display:flex;gap:8px;overflow-x:auto;overflow-y:hidden;padding:0 0 6px;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+    #timeline::-webkit-scrollbar{display:none}
     #timeline .day-card{min-width:230px;flex:none;margin-bottom:0}
     .poi-bar input{min-width:0;width:100%}
     .poi-hint{white-space:normal}
     .plan-title{font-size:14px}
     .plan-actions{flex-wrap:wrap}
+    input,select,textarea{font-size:16px !important}
   }
 </style>
 <script src="/scenic-images.js?v=20261203chengdupoi"></script>
