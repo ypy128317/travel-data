@@ -1096,6 +1096,16 @@ def _restore_plan_fields(data: dict[str, Any], plan: dict[str, Any]) -> dict[str
     return data
 
 
+_BUDGET_HINTS = ("预算", "花费", "省钱", "便宜", "太贵", "贵了", "多少钱", "控制在", "降到", "提到")
+
+
+def _wants_budget_change(message: str) -> bool:
+    """用户这句话里有没有提钱。模型换景点时会顺手把预算也改掉（实测过一次：
+    只要求换点，它把 6000 改成了 5000），不能让它替用户做主。"""
+    m = str(message or "")
+    return any(k in m for k in _BUDGET_HINTS)
+
+
 def _same_spot(a: Any, b: Any) -> bool:
     """判断两个名字是不是同一个点。
 
@@ -1337,6 +1347,10 @@ async def ai_refine(req: RefineRequest) -> dict[str, Any]:
     if ops or new_budget:
         data, applied, failed = _apply_refine_ops(
             plan, ops, valid, scope_day=req.scopeDay, scope_name=req.removeName)
+        if new_budget and not _wants_budget_change(req.message):
+            # 用户没提钱，模型却给了预算：直接丢掉，别替用户做决定
+            new_budget = 0.0
+            failed.append("未要求调整预算，已忽略模型给出的预算改动")
         if new_budget:
             # 纯数值类改动（预算）走动清单表达不了，单独接住，否则会被判成「没找到方案」
             data["budget"] = new_budget
