@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 from typing import Annotated, Any
@@ -947,28 +948,58 @@ class RefineRequest(BaseModel):
     plan: dict[str, Any] = Field(description="当前完整行程对象")
     message: str = Field(description="用户的修改指令")
     city: str = Field(default="", description="城市名")
+    areaId: int = Field(default=0, description="目的地 city 的 area_id，用于取「可换商品」池")
     history: list[dict[str, str]] = Field(default_factory=list, description="对话历史")
 
 
-REFINE_SYSTEM_PROMPT = """你是一位专业旅游规划师，正在帮用户调整一份已经生成好的旅行行程。
+REFINE_SYSTEM_PROMPT = """你是旅行行程调整助手，正在按用户要求修改一份已生成好的行程。
+
+你只需要输出一份「改动清单」，不要输出完整行程。
+{
+  "changed_days": [3],
+  "changes": "一句话说明改了什么，40 字以内",
+  "ops": [
+    {"day": 3, "action": "replace", "remove": "河坊街历史文化街区-成人票", "add_refId": "91", "note": "第三天下午改去六和塔，江边人少"},
+    {"day": 2, "action": "add", "add_refId": "90"},
+    {"day": 4, "action": "remove", "remove": "西溪国家湿地公园-成人票"}
+  ]
+}
+
+规则：
+1. action 只能是 replace / add / remove。
+2. replace 与 remove 的 remove 字段，必须逐字抄【当前行程】该天已有的商品 name。
+3. add_refId 必须是【可换商品】里列出的 refId 数字，不许编造。没有合适的就只删不加，不要硬凑。
+4. 用户说「换掉某个点」用 replace：remove 写原商品 name，add_refId 写替代品。
+5. 只动用户提到的天，其它天不要出现在 ops 里。
+6. note 可选，一句话描述当天变化，60 字以内。
+7. 只输出 JSON，不要 markdown 代码块。"""
+
+
+REFINE_REWRITE_PROMPT = """你是一位专业旅游规划师，正在帮用户调整一份已经生成好的旅行行程。
 我会给你【当前行程】的 JSON 和用户的【修改要求】。你要输出【修改后的完整行程 JSON】。
 
-输出格式与输入行程完全一致（保留 summary / days_plan / hotels / estimated_cost / tips / references 等字段），并额外增加两个字段：
+输出格式与输入行程完全一致（保留 summary / days_plan / hotels / estimated_cost / tips 等字段），并额外增加两个字段：
 {
   "changed_days": [被改动的天数编号数组，如 [2]],
   "changes": "一句话说明这次改了什么，40字以内"
 }
 
 铁律：
-1. recommendations 和 hotels 中的 refId、name、price 必须原样来自【当前行程】中已出现的商品，绝对不要编造新的 refId 或商品名。用户要求"换掉某商品"时，只能在当前行程已有的商品里替换，或删掉，不能新增没出现过的商品。
+1. recommendations 和 hotels 中的 refId、name、price 必须原样抄自【当前行程】已有商品，或【可换商品】里列出的商品，绝对不要编造 refId 或商品名。
 2. 只改动用户明确提到的部分，其它天、其它安排、预算数字尽量保持不变。
 3. days_plan 的天数、day 编号保持不变。
 4. 每天仍含 day/title/morning/afternoon/evening/recommendations。
 5. 只输出纯 JSON，不要 markdown 代码块。"""
 
 
-def _valid_refs(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """收集当前行程里出现过的所有合法商品，用于清洗 AI 结果，防止编造。"""
+def _valid_refs(plan: dict[str, Any],
+                extra: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
+    """收集合法商品：当前行程已出现的 + 本次「可换商品」池，用于清洗 AI 结果，防止编造。
+
+    extra 是候选池。用户说「这儿太挤了，换一个」时，替代点必然不在当前行程里；
+    若只认当前行程，AI 给出的任何替换都会被 _clean_refs 清掉，
+    表现就是 changes 文案写着换了、行程实际没变。
+    """
     valid: dict[str, dict[str, Any]] = {}
     for x in (plan.get("hotels") or []):
         if x and x.get("refId") is not None:
@@ -977,21 +1008,215 @@ def _valid_refs(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
         for x in (day.get("recommendations") or []):
             if x and x.get("refId") is not None:
                 valid[str(x["refId"])] = x
+    for x in (extra or []):
+        if x and x.get("refId") is not None:
+            valid.setdefault(str(x["refId"]), x)
     return valid
 
 
 def _clean_refs(data: dict[str, Any], valid: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """剔除 AI 结果里 refId 不在合法集合中的商品，避免下单错配。"""
+    """剔除 AI 结果里 refId 不在合法集合中的商品，避免下单错配。
+
+    命中时用后端手里的商品数据覆盖 name/price：AI 顺手改价会让下单金额和页面显示对不上。
+    """
     def clean(lst: Any) -> list[Any]:
         out = []
         for x in (lst or []):
             if x and x.get("refId") is not None and str(x["refId"]) in valid:
-                out.append(x)
+                src_item = valid[str(x["refId"])]
+                merged = dict(src_item)
+                merged.update({k: v for k, v in x.items() if v is not None})
+                for k in ("name", "price"):
+                    if src_item.get(k) is not None:
+                        merged[k] = src_item[k]
+                out.append(merged)
         return out
     for day in (data.get("days_plan") or []):
         day["recommendations"] = clean(day.get("recommendations"))
     data["hotels"] = clean(data.get("hotels"))
     return data
+
+
+# AI 只需负责排期，这些字段由后端保留原值，不要求模型复述
+_REFINE_KEEP = ("order_drafts", "quote", "weather", "cost", "products")
+
+
+def _slim_plan_for_ai(plan: dict[str, Any]) -> dict[str, Any]:
+    """只把排期相关字段交给模型。
+
+    整份 plan（订单草稿、报价、天气全在里面）塞进 prompt，等于要求模型原样复述一遍，
+    输出体积直接翻倍；再碰上写死的 max_tokens 就把 JSON 截断，json.loads 崩溃。
+    """
+    def pick(x: Any) -> dict[str, Any]:
+        if not isinstance(x, dict):
+            return {}
+        keys = ("refId", "name", "type", "price", "address", "openTime",
+                "roomTypeName", "scenicSpotId")
+        return {k: x[k] for k in keys if x.get(k) is not None}
+
+    days = []
+    for d in (plan.get("days_plan") or []):
+        if not isinstance(d, dict):
+            continue
+        days.append({
+            "day": d.get("day"),
+            "date": d.get("date"),
+            "title": d.get("title"),
+            "morning": d.get("morning"),
+            "afternoon": d.get("afternoon"),
+            "evening": d.get("evening"),
+            "recommendations": [pick(x) for x in (d.get("recommendations") or [])],
+        })
+    slim = {
+        "city": plan.get("city"),
+        "days": plan.get("days"),
+        "budget": plan.get("budget"),
+        "startDate": plan.get("startDate") or plan.get("start_date"),
+        "summary": plan.get("summary"),
+        "estimated_cost": plan.get("estimated_cost"),
+        "tips": plan.get("tips"),
+        "hotels": [pick(x) for x in (plan.get("hotels") or [])],
+        "days_plan": days,
+    }
+    return {k: v for k, v in slim.items() if v is not None}
+
+
+def _restore_plan_fields(data: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
+    """把订单草稿、报价、天气这些非排期字段还原成原值，一次调整不该把它们弄丢。"""
+    for k in _REFINE_KEEP:
+        if k in plan:
+            data[k] = plan[k]
+    for k, v in plan.items():
+        if k not in data or data.get(k) in (None, "", [], {}):
+            data[k] = v
+    return data
+
+
+def _resolve_area_id(city: str) -> int:
+    """城市名 → area_id。老调用方（result 页）不传 areaId，缺了它就拿不到可换商品池。"""
+    c = str(city or "").strip()
+    if not c:
+        return 0
+    try:
+        rows = fetch_all(
+            "SELECT id FROM areas WHERE level=2 AND (area_name=%s OR area_name=%s) "
+            "ORDER BY LENGTH(area_name) LIMIT 1",
+            (c, c + "市"),
+        )
+        return int(rows[0]["id"]) if rows else 0
+    except Exception:
+        logger.exception("城市解析 area_id 失败 city=%s", c)
+        return 0
+
+
+def _spot_key(name: Any) -> str:
+    """商品名归一：后端是「河坊街历史文化街区-成人票」这种「景点-票种」，比较时只留景点部分。"""
+    return str(name or "").split("-")[0].replace("市", "").strip()
+
+
+def _resolve_op_ref(op: dict[str, Any], valid: dict[str, dict[str, Any]]) -> str:
+    """从 op 里取替代商品的 refId。模型偶尔换字段名或只给景点名，这里都兜一下。"""
+    for k in ("add_refId", "add_ref_id", "refId", "ref_id", "addId", "add_id", "id"):
+        v = op.get(k)
+        if v is not None and str(v).strip():
+            if str(v).strip() in valid:
+                return str(v).strip()
+    for k in ("add", "addName", "add_name", "name", "spot", "target"):
+        nm = op.get(k)
+        if isinstance(nm, str) and nm.strip():
+            key = _spot_key(nm)
+            for rid, item in valid.items():
+                if _spot_key(item.get("name")) == key:
+                    return rid
+            for rid, item in valid.items():
+                if key and key in _spot_key(item.get("name")):
+                    return rid
+    return ""
+
+
+def _apply_refine_ops(plan: dict[str, Any], ops: list[Any],
+                      valid: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], list[str], list[str]]:
+    """按改动清单就地修改行程。
+
+    返回 (新行程, 已生效说明, 未生效说明)。所有商品字段一律以 valid 里的原始数据为准，
+    模型只负责「用哪个 refId」，不负责写 name/price。
+    """
+    data = json.loads(json.dumps(plan or {}))
+    days = data.get("days_plan") or []
+    by_day: dict[int, dict[str, Any]] = {}
+    for d in days:
+        if isinstance(d, dict):
+            try:
+                by_day[int(d.get("day") or 0)] = d
+            except (TypeError, ValueError):
+                continue
+
+    applied: list[str] = []
+    failed: list[str] = []
+
+    for op in (ops or []):
+        if not isinstance(op, dict):
+            continue
+        try:
+            day_no = int(op.get("day") or 0)
+        except (TypeError, ValueError):
+            continue
+        action = str(op.get("action") or "").strip().lower()
+        target = by_day.get(day_no)
+        if target is None:
+            failed.append(f"第{day_no}天不存在")
+            continue
+        recs = target.get("recommendations")
+        if not isinstance(recs, list):
+            recs = []
+            target["recommendations"] = recs
+
+        if action == "replace":
+            key = _spot_key(op.get("remove"))
+            ref = str(op.get("add_refId") or "").strip()
+            item = valid.get(ref)
+            if not item:
+                failed.append(f"替代商品 {ref} 不在可换清单")
+                continue
+            idx = -1
+            for i, x in enumerate(recs):
+                if _spot_key((x or {}).get("name")) == key:
+                    idx = i
+                    break
+            if idx < 0:
+                failed.append(f"第{day_no}天没有「{op.get('remove')}」")
+                continue
+            old_name = (recs[idx] or {}).get("name")
+            recs[idx] = json.loads(json.dumps(item))
+            applied.append(f"第{day_no}天 {_spot_key(old_name)} → {_spot_key(item.get('name'))}")
+
+        elif action == "add":
+            ref = _resolve_op_ref(op, valid)
+            item = valid.get(ref)
+            if not item:
+                failed.append(f"新增商品 {ref} 不在可换清单")
+                continue
+            if any(_spot_key((x or {}).get("name")) == _spot_key(item.get("name")) for x in recs):
+                continue
+            recs.append(json.loads(json.dumps(item)))
+            applied.append(f"第{day_no}天 新增 {_spot_key(item.get('name'))}")
+
+        elif action == "remove":
+            key = _spot_key(op.get("remove"))
+            before = len(recs)
+            recs[:] = [x for x in recs if _spot_key((x or {}).get("name")) != key]
+            if len(recs) < before:
+                applied.append(f"第{day_no}天 去掉 {_spot_key(op.get('remove'))}")
+            else:
+                failed.append(f"第{day_no}天没有「{op.get('remove')}」")
+        else:
+            failed.append(f"未知动作 {action}")
+
+        note = op.get("note")
+        if isinstance(note, str) and note.strip():
+            target["note"] = note.strip()[:60]
+
+    return data, applied, failed
 
 
 def _fallback_refine(req: RefineRequest) -> dict[str, Any]:
@@ -1005,33 +1230,97 @@ def _fallback_refine(req: RefineRequest) -> dict[str, Any]:
 
 @router.post("/refine")
 async def ai_refine(req: RefineRequest) -> dict[str, Any]:
-    """多轮改行程：把当前行程 + 用户指令 + 历史交给 AI，返回调整后的完整行程。"""
+    """多轮改行程：当前行程 + 用户指令 + 历史 → 调整后的行程。
+
+    实测过的三个坑，决定了这里为什么要这么写：
+    1) 让模型「输出修改后的完整行程」时，它会只在 changes 里写「已换成某某」，days_plan 原样抄回，
+       替换从未真正发生。所以主路径改成「模型只出改动清单（ops），后端确定性合并」。
+    2) 整份 plan（含订单草稿/报价/天气）塞进 prompt，等于要求模型复述一遍，输出被 max_tokens 截断，
+       json.loads 直接炸。所以先给 plan 瘦身，并按天数给足 max_tokens。
+    3) 「换掉这个点」要求的新景点一定不在当前行程里，若 valid 只认当前行程，
+       模型给出的替换会被 _clean_refs 全清掉。所以要传入该城市的「可换商品」池。
+    """
     if not DASHSCOPE_API_KEY:
         return _fallback_refine(req)
     plan = req.plan or {}
-    valid = _valid_refs(plan)
+
+    # 可换商品池：替代点必然不在当前行程里。没传 areaId 就用城市名反查，
+    # 否则老调用方（result 页）永远拿不到可换商品，功能等于没用。
+    area_id = req.areaId or _resolve_area_id(req.city or plan.get("city"))
+    pool: list[dict[str, Any]] = []
+    if area_id:
+        try:
+            products = _collect_products(area_id, limit=10)
+            pool = list(products.get("scenics") or [])
+        except Exception:
+            logger.exception("可换商品池查询失败，降级为仅用当前行程 area_id=%s", area_id)
+
+    valid = _valid_refs(plan, pool)
+    slim = _slim_plan_for_ai(plan)
+    day_count = len(plan.get("days_plan") or []) or 3
+
     messages: list[dict[str, str]] = [{"role": "system", "content": REFINE_SYSTEM_PROMPT}]
-    messages.append({"role": "system", "content": "【当前行程 JSON】\n" + json.dumps(plan, ensure_ascii=False)})
+    messages.append({"role": "system", "content": "【当前行程 JSON】\n" + json.dumps(slim, ensure_ascii=False)})
+    if pool:
+        messages.append({
+            "role": "system",
+            "content": "【可换商品】该城市其他可下单景点（add_refId 只能取这里的 refId）：\n"
+                       + json.dumps(pool, ensure_ascii=False),
+        })
     for h in (req.history or [])[-6:]:
         if h.get("content"):
             messages.append({"role": h.get("role", "user"), "content": h["content"]})
     messages.append({"role": "user", "content": req.message})
+
     try:
-        content = await _call_qwen(messages, max_tokens=1600, json_mode=True)
-        data = json.loads(content)
-        data = _clean_refs(data, valid)
+        content = await _call_qwen(messages, max_tokens=1200 + day_count * 250, json_mode=True)
+        payload = json.loads(content)
+    except Exception as exc:
+        logger.exception("AI 调整行程失败 area_id=%s", req.areaId)
+        fb = _fallback_refine(req)
+        fb["notice"] = f"AI 调整失败，行程保持原样（{type(exc).__name__}）"
+        return fb
+
+    ops = payload.get("ops")
+    if isinstance(ops, list) and ops:
+        data, applied, failed = _apply_refine_ops(plan, ops, valid)
+        changed = sorted({int(o.get("day") or 0) for o in ops
+                          if isinstance(o, dict) and str(o.get("day") or "").strip().isdigit()})
+        data["days_plan"] = data.get("days_plan") or []
         data = _align_days_to(data, plan)
         data = _normalize_coords(data)
+        data = _restore_plan_fields(data, plan)
+        data["city"] = req.city or plan.get("city", "")
+        data["budget"] = plan.get("budget")
+        data["ai_powered"] = True
+        data["changed_days"] = changed
+        # 文案以实际落地的改动为准：模型口头说的和 ops 里的常对不上
+        # （实测过一次：changes 写「换成六和塔」，ops 给的却是九溪烟树）
+        data["changes"] = "；".join(applied[:2]) if applied else (
+            str(payload.get("changes") or "")[:80] or "没有可以调整的安排")
+        data["refine_ops"] = {"applied": applied, "failed": failed}
+        if not applied:
+            # 模型给了清单但一条都没落地：明确说出来，别让前端显示「换好了」
+            data["notice"] = "AI 没找到合适的替换方案，行程保持原样" + (
+                f"（{failed[0]}）" if failed else "")
+        return data
+
+    # 兼容分支：模型无视指令直接给了完整行程
+    if isinstance(payload.get("days_plan"), list) and payload["days_plan"]:
+        data = _clean_refs(payload, valid)
+        data = _align_days_to(data, plan)
+        data = _normalize_coords(data)
+        data = _restore_plan_fields(data, plan)
         data["city"] = req.city or plan.get("city", "")
         data["budget"] = plan.get("budget")
         data["ai_powered"] = True
         if not data.get("references"):
             data["references"] = plan.get("references", [])
         return data
-    except Exception as exc:
-        fb = _fallback_refine(req)
-        fb["notice"] = f"AI 调整失败，行程保持原样（{type(exc).__name__}）"
-        return fb
+
+    fb = _fallback_refine(req)
+    fb["notice"] = "AI 没有返回可用的调整方案，行程保持原样"
+    return fb
 
 
 # ==================== AI 随行导游（景点 RAG 讲解） ====================
@@ -1246,3 +1535,266 @@ async def ai_group_plan(req: GroupPlanRequest) -> dict[str, Any]:
         fb = _fallback_group_plan(req, products, weather)
         fb["notice"] = f"AI 服务暂时不可用，已切换本地折中推荐（{type(exc).__name__}）"
         return fb
+
+
+# ==================== 讲解语音合成（镜头识景 → 自动播报） ====================
+class TtsRequest(BaseModel):
+    text: str = Field(description="要播报的讲解文本，服务端会截断到 800 字以内。")
+    voice: str = Field(default="Cherry", description="音色，默认 Cherry（女声）。")
+
+
+_TTS_MODEL = "qwen3-tts-flash"
+_TTS_ENDPOINT = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
+
+
+@router.post("/tts")
+async def ai_tts(req: TtsRequest) -> dict[str, Any]:
+    """把讲解文本转成语音，返回 base64 音频（小程序存本地文件播放，绕开域名白名单）。
+
+    DashScope 给的是外部 OSS 链接，小程序真机既不允许 http、也没把该域名加进白名单，
+    所以后端直接把音频下载下来转 base64 返回，前端落盘后用 InnerAudioContext 播放本地文件。
+    失败时返回 ok=false 而不是抛异常：语音是增强体验，不能让识别主流程失败。
+    """
+    text = (req.text or "").strip()[:800]
+    if not text:
+        return {"ok": False, "message": "没有可播报的内容"}
+    if not DASHSCOPE_API_KEY:
+        return {"ok": False, "message": "语音合成未配置"}
+    try:
+        async with httpx.AsyncClient(timeout=30, follow_redirects=True) as client:
+            resp = await client.post(
+                _TTS_ENDPOINT,
+                headers={
+                    "Authorization": f"Bearer {DASHSCOPE_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": _TTS_MODEL,
+                    "input": {"text": text, "voice": req.voice or "Cherry"},
+                },
+            )
+            payload = resp.json()
+            audio = ((payload.get("output") or {}).get("audio") or {})
+            url = audio.get("url")
+            if resp.status_code != 200 or not url:
+                return {
+                    "ok": False,
+                    "message": (payload.get("message") or "语音合成失败")[:120],
+                }
+            # 下载真实音频并转 base64；单条讲解 wav 约 100~400KB，base64 后仍在云函数返回上限内
+            audio_resp = await client.get(url, timeout=30)
+            audio_resp.raise_for_status()
+            raw = audio_resp.content
+            if not raw:
+                return {"ok": False, "message": "音频内容为空"}
+            return {
+                "ok": True,
+                "audioBase64": base64.b64encode(raw).decode("ascii"),
+                "bytes": len(raw),
+                "format": "wav",
+            }
+    except Exception as exc:
+        logger.warning("TTS 合成失败: %s", exc)
+        return {"ok": False, "message": "语音合成暂时不可用"}
+
+
+# ==================== 镜头识景（拍照 → 视觉识别 → 库内核对 → 讲解） ====================
+class VisionGuideRequest(BaseModel):
+    image: str | None = Field(default=None, description="拍照图片的 base64 data URL（data:image/jpeg;base64,...）。")
+    spotId: int | None = Field(default=None, description="直接指定库内景点 ID，跳过视觉识别。")
+    city: str = Field(default="", description="城市名，用于缩小候选范围。")
+
+
+_VISION_MODEL = "qwen3-vl-plus"
+
+
+def _match_spots(names: list[str], city: str = "") -> list[dict[str, Any]]:
+    """把视觉模型给出的景点名候选与库内景点模糊匹配，返回可点击候选。
+
+    视觉模型常说「XX入口」「XX度假区」这类带后缀的名字，库里是「XX」，
+    所以用 2~6 字的滑窗片段做 LIKE，再按命中片段数 + 城市一致度排序。
+    """
+    if not names:
+        return []
+    suffixes = ("入口", "度假区", "景区", "公园", "风景区", "旅游区", "大门", "园区")
+    frags: list[str] = []
+    for n in names[:6]:
+        key = (n or "").strip()
+        for suf in suffixes:
+            key = key.replace(suf, "")
+        key = key.strip()
+        if len(key) >= 2:
+            frags.append(key)
+        # 再切一段连续 2~6 字的核心词，容忍前后缀差异
+        for size in (6, 5, 4, 3, 2):
+            if len(key) >= size:
+                frags.append(key[:size])
+    frags = list(dict.fromkeys(f for f in frags if len(f) >= 2))[:12]
+    if not frags:
+        return []
+
+    params: list[Any] = list(frags)
+    where = "s.status_code = 'active' AND (" + " OR ".join("s.scenic_name LIKE %s" for _ in frags) + ")"
+    rows = fetch_all(
+        f"""
+        SELECT s.id, s.scenic_name, s.area_id, s.cover_image_url,
+               (SELECT a.area_name FROM areas a WHERE a.id = s.area_id) AS area_name
+        FROM scenic_spots s
+        WHERE {where}
+        LIMIT 200
+        """,
+        tuple(params),
+    )
+    kb_city = _kb_city(city) if city else None
+    scored: list[tuple[int, int, dict[str, Any]]] = []
+    for r in rows:
+        name = r["scenic_name"] or ""
+        hit = sum(1 for f in frags if f in name)
+        if hit <= 0:
+            continue
+        city_bonus = 1 if (kb_city and (kb_city in name or kb_city in (r["area_name"] or ""))) else 0
+        scored.append((hit + city_bonus, city_bonus, {
+            "id": int(r["id"]),
+            "name": name,
+            "city": r["area_name"] or "",
+            "cover": r["cover_image_url"] or "",
+        }))
+    scored.sort(key=lambda x: (-x[0], x[1], x[2]["id"]))
+    return [item for _, _, item in scored[:8]]
+
+
+@router.post("/vision-guide")
+async def vision_guide(req: VisionGuideRequest) -> dict[str, Any]:
+    """AI 镜头识景：拍照 → 视觉模型识别画面 → 与平台景点库核对 → 生成讲解。
+
+    识别不出来时不硬编，返回候选让用户点选；库外景点走通用讲解并明确标注来源。
+    讲解复用 /guide 的知识库 RAG 逻辑，前端拿到后可直接语音播报。
+    """
+    scene = ""
+    candidates: list[dict[str, Any]] = []
+    spot: dict[str, Any] | None = None
+    confidence = 0.0
+    vision_names: list[str] = []
+
+    # 1) 指定景点：直接查库
+    if req.spotId:
+        rows = fetch_all(
+            """SELECT s.id, s.scenic_name, s.area_id, s.cover_image_url,
+                      (SELECT a.area_name FROM areas a WHERE a.id = s.area_id) AS area_name
+               FROM scenic_spots s WHERE s.id = %s AND s.status_code = 'active'""",
+            (req.spotId,),
+        )
+        if rows:
+            r = rows[0]
+            spot = {"id": int(r["id"]), "name": r["scenic_name"],
+                    "city": r["area_name"] or "", "cover": r["cover_image_url"] or ""}
+            confidence = 1.0
+            candidates = [spot]
+
+    # 2) 图片：视觉模型识别
+    elif req.image:
+        image = req.image
+        if not image.startswith("data:image/"):
+            return {"ok": True, "recognized": False, "answer": "图片格式不对，请重新拍一张", "candidates": []}
+        if not DASHSCOPE_API_KEY:
+            return {"ok": True, "recognized": False, "answer": "未配置 AI Key，无法识图", "candidates": []}
+        prompt = (
+            "你在帮游客识别眼前的景点。仔细观察图片，判断这是哪里。"
+            "严格输出 JSON：{\"scene\":\"画面里看到的景象，30字内\","
+            "\"names\":[\"最可能的景点名\",\"其他可能的景点名\"],\"confidence\":0到1的数字}。"
+            "只输出 JSON，不要 markdown。"
+        )
+        try:
+            async with httpx.AsyncClient(timeout=40) as client:
+                resp = await client.post(
+                    f"{DASHSCOPE_BASE_URL}/chat/completions",
+                    headers={"Authorization": f"Bearer {DASHSCOPE_API_KEY}", "Content-Type": "application/json"},
+                    json={
+                        "model": _VISION_MODEL,
+                        "messages": [{
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": prompt},
+                                {"type": "image_url", "image_url": {"url": image}},
+                            ],
+                        }],
+                        "max_tokens": 300,
+                        "temperature": 0.2,
+                    },
+                )
+            raw = resp.json()["choices"][0]["message"]["content"]
+            # 模型偶尔带 ```json 包裹，剥掉
+            raw = raw.strip().replace("```json", "").replace("```", "").strip()
+            data = json.loads(raw)
+            scene = str(data.get("scene") or "")[:120]
+            confidence = float(data.get("confidence") or 0)
+            vision_names = [str(x) for x in (data.get("names") or []) if x][:6]
+        except Exception as exc:
+            logger.warning("视觉识别失败: %s", exc)
+            return {
+                "ok": True, "recognized": False, "answer": "没看清这张图，换个角度再拍一张试试",
+                "scene": "", "candidates": [], "confidence": 0,
+            }
+
+        candidates = _match_spots(vision_names, req.city)
+        if candidates:
+            spot = candidates[0]
+
+    else:
+        return {"ok": True, "recognized": False, "answer": "请拍一张景点照片", "candidates": []}
+
+    # 3) 命中库内景点 → 复用 /guide 生成讲解
+    if spot:
+        guided = await ai_guide(GuideRequest(
+            spot=spot["name"], city=req.city,
+            question="", history=[], context="",
+        ))
+        answer = guided.get("answer") or ""
+        return {
+            "ok": True,
+            "recognized": bool(req.spotId) or confidence >= 0.4,
+            "spot": spot,
+            "answer": answer,
+            "scene": scene,
+            "confidence": confidence,
+            "candidates": candidates,
+            "visionCandidates": candidates,
+            "sources": guided.get("kb_sources") or [],
+            "kb_sources": guided.get("kb_sources") or [],
+        }
+
+    # 4) 库里没匹配到，但模型有高置信名字：直接用它做通用讲解（明确标注未收录）
+    if vision_names and confidence >= 0.55:
+        guess = vision_names[0]
+        guided = await ai_guide(GuideRequest(
+            spot=guess, city=req.city, question="", history=[], context="",
+        ))
+        return {
+            "ok": True,
+            "recognized": False,
+            "spot": {"id": 0, "name": guess, "city": req.city, "cover": ""},
+            "answer": guided.get("answer") or "",
+            "scene": scene,
+            "confidence": confidence,
+            "candidates": [],
+            "visionCandidates": [],
+            "sources": guided.get("kb_sources") or [],
+            "kb_sources": guided.get("kb_sources") or [],
+            "notice": "平台景点库未收录，以下为 AI 通用讲解",
+        }
+
+    # 5) 名都没有就说明没认出来
+    return {
+        "ok": True,
+        "recognized": False,
+        "spot": None,
+        "answer": (
+            "画面里可能是这些地方，点一下我按它讲" if candidates
+            else "这张图认不出是哪里，试试对准景点的牌匾或标志建筑再拍一张"
+        ),
+        "scene": scene,
+        "confidence": confidence,
+        "candidates": candidates,
+        "visionCandidates": candidates,
+        "sources": [],
+    }
