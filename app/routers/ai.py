@@ -949,6 +949,8 @@ class RefineRequest(BaseModel):
     message: str = Field(description="用户的修改指令")
     city: str = Field(default="", description="城市名")
     areaId: int = Field(default=0, description="目的地 city 的 area_id，用于取「可换商品」池")
+    scopeDay: int = Field(default=0, description="只允许改这一天（0=不限制）")
+    removeName: str = Field(default="", description="只允许替换这一条商品（空=不限制）")
     history: list[dict[str, str]] = Field(default_factory=list, description="对话历史")
 
 
@@ -958,6 +960,7 @@ REFINE_SYSTEM_PROMPT = """你是旅行行程调整助手，正在按用户要求
 {
   "changed_days": [3],
   "changes": "一句话说明改了什么，40 字以内",
+  "budget": 5000,
   "ops": [
     {"day": 3, "action": "replace", "remove": "河坊街历史文化街区-成人票", "add_refId": "91", "note": "第三天下午改去六和塔，江边人少"},
     {"day": 2, "action": "add", "add_refId": "90"},
@@ -972,7 +975,8 @@ REFINE_SYSTEM_PROMPT = """你是旅行行程调整助手，正在按用户要求
 4. 用户说「换掉某个点」用 replace：remove 写原商品 name，add_refId 写替代品。
 5. 只动用户提到的天，其它天不要出现在 ops 里。
 6. note 可选，一句话描述当天变化，60 字以内。
-7. 只输出 JSON，不要 markdown 代码块。"""
+7. 用户只要求调整总预算时，用 budget 字段给出新数字，ops 留空即可；其它情况不要输出 budget。
+8. 只输出 JSON，不要 markdown 代码块。"""
 
 
 REFINE_REWRITE_PROMPT = """你是一位专业旅游规划师，正在帮用户调整一份已经生成好的旅行行程。
@@ -1092,6 +1096,28 @@ def _restore_plan_fields(data: dict[str, Any], plan: dict[str, Any]) -> dict[str
     return data
 
 
+def _same_spot(a: Any, b: Any) -> bool:
+    """判断两个名字是不是同一个点。
+
+    识景返回「杭州西湖」，行程里存「西湖风景名胜区-家庭票」，
+    互相都不包含，只能靠公共子串（>=2 字）判断。
+    """
+    ka, kb = _spot_key(a), _spot_key(b)
+    if not ka or not kb:
+        return False
+    if ka == kb or ka in kb or kb in ka:
+        return True
+    best = 0
+    for i in range(len(ka)):
+        for j in range(i + 2, len(ka) + 1):
+            seg = ka[i:j]
+            if len(seg) <= best:
+                continue
+            if seg in kb:
+                best = len(seg)
+    return best >= 2
+
+
 def _resolve_area_id(city: str) -> int:
     """城市名 → area_id。老调用方（result 页）不传 areaId，缺了它就拿不到可换商品池。"""
     c = str(city or "").strip()
@@ -1135,7 +1161,8 @@ def _resolve_op_ref(op: dict[str, Any], valid: dict[str, dict[str, Any]]) -> str
 
 
 def _apply_refine_ops(plan: dict[str, Any], ops: list[Any],
-                      valid: dict[str, dict[str, Any]]) -> tuple[dict[str, Any], list[str], list[str]]:
+                      valid: dict[str, dict[str, Any]],
+                      scope_day: int = 0, scope_name: str = "") -> tuple[dict[str, Any], list[str], list[str]]:
     """按改动清单就地修改行程。
 
     返回 (新行程, 已生效说明, 未生效说明)。所有商品字段一律以 valid 里的原始数据为准，
@@ -1162,6 +1189,18 @@ def _apply_refine_ops(plan: dict[str, Any], ops: list[Any],
         except (TypeError, ValueError):
             continue
         action = str(op.get("action") or "").strip().lower()
+
+        # 硬约束：用户在某个景点门口说「换个地方」，模型却常自己挑一条别的来换
+        # （实测过一次：站在西湖门口，它把第 3 天的灵隐换成了六和塔）。
+        # 这里直接按天 + 按名字卡住，超出的改动一律不执行并如实告知。
+        if scope_day and day_no != scope_day:
+            failed.append(f"只能改第{scope_day}天，已忽略第{day_no}天的改动")
+            continue
+        if scope_name and action in ("replace", "remove"):
+            if not _same_spot(op.get("remove"), scope_name):
+                failed.append(f"只能替换「{scope_name}」，已忽略「{op.get('remove')}」")
+                continue
+
         target = by_day.get(day_no)
         if target is None:
             failed.append(f"第{day_no}天不存在")
@@ -1173,7 +1212,8 @@ def _apply_refine_ops(plan: dict[str, Any], ops: list[Any],
 
         if action == "replace":
             key = _spot_key(op.get("remove"))
-            ref = str(op.get("add_refId") or "").strip()
+            # 走 _resolve_op_ref：模型有时给数字、有时写成 addRefId、有时只给景点名
+            ref = _resolve_op_ref(op, valid)
             item = valid.get(ref)
             if not item:
                 failed.append(f"替代商品 {ref} 不在可换清单")
@@ -1267,6 +1307,16 @@ async def ai_refine(req: RefineRequest) -> dict[str, Any]:
             "content": "【可换商品】该城市其他可下单景点（add_refId 只能取这里的 refId）：\n"
                        + json.dumps(pool, ensure_ascii=False),
         })
+    if req.scopeDay and req.removeName:
+        messages.append({
+            "role": "system",
+            "content": (
+                f"【硬性约束】用户就站在「{req.removeName}」这里，只要求换掉这一条。"
+                f"ops 只能包含 day={req.scopeDay} 的改动，action 必须是 replace，"
+                f"remove 必须逐字等于「{req.removeName}」。"
+                "不要动其它天、其它商品。需要补一个新点就用同一天的 add。"
+            ),
+        })
     for h in (req.history or [])[-6:]:
         if h.get("content"):
             messages.append({"role": h.get("role", "user"), "content": h["content"]})
@@ -1281,9 +1331,16 @@ async def ai_refine(req: RefineRequest) -> dict[str, Any]:
         fb["notice"] = f"AI 调整失败，行程保持原样（{type(exc).__name__}）"
         return fb
 
-    ops = payload.get("ops")
-    if isinstance(ops, list) and ops:
-        data, applied, failed = _apply_refine_ops(plan, ops, valid)
+    ops = payload.get("ops") if isinstance(payload.get("ops"), list) else []
+    _raw_budget = payload.get("budget")
+    new_budget = float(_raw_budget) if isinstance(_raw_budget, (int, float)) and _raw_budget > 0 else 0.0
+    if ops or new_budget:
+        data, applied, failed = _apply_refine_ops(
+            plan, ops, valid, scope_day=req.scopeDay, scope_name=req.removeName)
+        if new_budget:
+            # 纯数值类改动（预算）走动清单表达不了，单独接住，否则会被判成「没找到方案」
+            data["budget"] = new_budget
+            applied.append(f"预算改为 {int(new_budget)} 元")
         changed = sorted({int(o.get("day") or 0) for o in ops
                           if isinstance(o, dict) and str(o.get("day") or "").strip().isdigit()})
         data["days_plan"] = data.get("days_plan") or []
@@ -1291,7 +1348,8 @@ async def ai_refine(req: RefineRequest) -> dict[str, Any]:
         data = _normalize_coords(data)
         data = _restore_plan_fields(data, plan)
         data["city"] = req.city or plan.get("city", "")
-        data["budget"] = plan.get("budget")
+        if not new_budget:
+            data["budget"] = plan.get("budget")
         data["ai_powered"] = True
         data["changed_days"] = changed
         # 文案以实际落地的改动为准：模型口头说的和 ops 里的常对不上
