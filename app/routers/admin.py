@@ -9,10 +9,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, Path, Query
+from fastapi import APIRouter, Depends, Header, Path, Query, Request
 from pydantic import BaseModel
 
 from .. import alipay_service
+from ..audit_log import client_ip, record_admin_action
 from ..config import (
     ADMIN_SESSION_HOURS,
     ALIPAY_APPID,
@@ -21,8 +22,15 @@ from ..config import (
     ALIPAY_PUBLIC_KEY,
 )
 from ..database import db_cursor, fetch_all, fetch_one
-from ..dependencies import AdminPrincipal, require_admin, require_admin_operator
-from ..errors import bad_request, conflict, not_found, unauthorized
+from ..dependencies import (
+    CS_REFUND_LIMIT,
+    ROLE_CS,
+    AdminPrincipal,
+    require_admin,
+    require_admin_operator,
+    require_refund_reviewer,
+)
+from ..errors import bad_request, conflict, forbidden, not_found, unauthorized
 from ..guide_dispatch_service import expire_dispatch_tasks
 from ..knowledge import KB
 from ..security import (
@@ -456,15 +464,18 @@ class RefundDecisionBody(BaseModel):
     note: str = ""
 
 
-@router.post(
-    "/refund-requests/{refundRequestId}/approve",
-    dependencies=[Depends(require_admin_operator)],
-)
+@router.post("/refund-requests/{refundRequestId}/approve")
 def approve_refund_request(
     body: RefundDecisionBody,
     refund_request_id: Annotated[int, Path(alias="refundRequestId")],
+    request: Request,
+    principal: Annotated[AdminPrincipal, Depends(require_refund_reviewer)],
 ) -> dict[str, Any]:
-    """审批通过：沙箱支付单先调真实支付宝退款，成功后写流水、回写状态、撤销积分并回补库存。"""
+    """审批通过：沙箱支付单先调真实支付宝退款，成功后写流水、回写状态、撤销积分并回补库存。
+
+    权限：超级管理员可审批任意金额；客服只能审批不超过 CS_REFUND_LIMIT 的单笔退款，
+    超出部分需转交超级管理员，避免单人决定大额资金流出。
+    """
     now = local_now()
 
     # 预检（只读）：拿到支付渠道，决定是否需要调用真实支付宝退款。
@@ -508,6 +519,12 @@ def approve_refund_request(
         )
         if approved <= 0 or approved > requested:
             raise bad_request("核准金额必须大于 0 且不超过申请金额")
+
+        # 资金出口双重约束：客服只能放行小额，大额必须升级到超级管理员
+        if principal.role_code == ROLE_CS and approved > CS_REFUND_LIMIT:
+            raise forbidden(
+                f"客服单笔审批额度为 ¥{CS_REFUND_LIMIT:.0f}，本单 ¥{approved:.2f} 需超级管理员审批"
+            )
 
         cursor.execute(
             """SELECT * FROM order_items
@@ -694,6 +711,22 @@ def approve_refund_request(
             now=now,
         )
 
+    record_admin_action(
+        principal,
+        action_code="refund.approve",
+        action_label="退款审批通过",
+        target_type="refund_request",
+        target_id=refund_request_id,
+        summary=(
+            f"通过退款申请 #{refund_request_id}，核准 ¥{approved:.2f}"
+            f"（订单 #{req['order_id']}，"
+            + ("支付宝沙箱原路退回" if alipay_result else "本地记账")
+            + "）"
+        ),
+        before={"status": "pending", "requested": requested},
+        after={"status": "success", "approved": round(approved, 2)},
+        client_ip=client_ip(request),
+    )
     return {
         "refundRequestId": refund_request_id,
         "refundNo": refund_no,
@@ -711,19 +744,18 @@ def approve_refund_request(
     }
 
 
-@router.post(
-    "/refund-requests/{refundRequestId}/reject",
-    dependencies=[Depends(require_admin_operator)],
-)
+@router.post("/refund-requests/{refundRequestId}/reject")
 def reject_refund_request(
     body: RefundDecisionBody,
     refund_request_id: Annotated[int, Path(alias="refundRequestId")],
+    request: Request,
+    principal: Annotated[AdminPrincipal, Depends(require_refund_reviewer)],
 ) -> dict[str, Any]:
     """审批驳回：不写流水，明细恢复为可再次申请退款。"""
     now = local_now()
     with db_cursor() as (_, cursor):
         cursor.execute(
-            "SELECT id, status_code, user_id FROM refund_requests WHERE id = %s FOR UPDATE",
+            "SELECT id, status_code, user_id, requested_amount FROM refund_requests WHERE id = %s FOR UPDATE",
             (refund_request_id,),
         )
         row = cursor.fetchone()
@@ -750,6 +782,17 @@ def reject_refund_request(
             ref_id=int(refund_request_id),
             now=now,
         )
+    record_admin_action(
+        principal,
+        action_code="refund.reject",
+        action_label="退款审批驳回",
+        target_type="refund_request",
+        target_id=refund_request_id,
+        summary=f"驳回退款申请 #{refund_request_id}（申请 ¥{float(row['requested_amount'] or 0):.2f}）：{body.note or '无备注'}",
+        before={"status": "pending"},
+        after={"status": "rejected"},
+        client_ip=client_ip(request),
+    )
     return {
         "refundRequestId": refund_request_id,
         "statusCode": "rejected",

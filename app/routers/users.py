@@ -55,6 +55,8 @@ def get_me(current_user_id: Annotated[int, Depends(get_login_user_id)]):
         SELECT
             u.id AS user_id,
             u.nickname,
+            u.avatar_url,
+            u.wx_openid,
             u.phone,
             u.email,
             u.gender_code,
@@ -76,6 +78,8 @@ def get_me(current_user_id: Annotated[int, Depends(get_login_user_id)]):
     return {
         "userId": row["user_id"],
         "nickname": row["nickname"],
+        "avatarUrl": row["avatar_url"] or "",
+        "hasWx": bool(row["wx_openid"]),
         "phone": row["phone"],
         "email": row["email"],
         "genderCode": row["gender_code"],
@@ -87,6 +91,45 @@ def get_me(current_user_id: Annotated[int, Depends(get_login_user_id)]):
         "residenceCityName": row["residence_city_name"],
         "occupation": row["occupation"],
     }
+
+
+class ProfileUpdateBody(BaseModel):
+    nickname: str | None = None
+    avatarUrl: str | None = None
+
+
+@router.api_route("/me/profile", methods=["PUT", "POST"])
+def update_my_profile(
+    body: ProfileUpdateBody,
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """更新本人昵称与头像。头像支持 data URI（chooseAvatar 读出的 base64），表字段为 MEDIUMTEXT。"""
+    changes: dict[str, Any] = {}
+    if body.nickname is not None:
+        nick = body.nickname.strip()
+        if len(nick) > 100:
+            raise bad_request("昵称过长")
+        if nick:
+            changes["nickname"] = nick
+    if body.avatarUrl is not None:
+        avatar = body.avatarUrl
+        # 允许清空头像
+        if avatar and not avatar.startswith("data:image/"):
+            raise bad_request("头像格式不正确")
+        if avatar and len(avatar) > 380000:
+            raise bad_request("头像过大")
+        changes["avatar_url"] = avatar or None
+    if not changes:
+        return get_me(current_user_id)
+
+    changes["updated_at"] = local_now()
+    cols = ", ".join(f"{c} = %s" for c in changes)
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            f"UPDATE users SET {cols} WHERE id = %s",
+            list(changes.values()) + [current_user_id],
+        )
+    return get_me(current_user_id)
 
 
 @router.get("/me/travelers")

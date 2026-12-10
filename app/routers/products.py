@@ -54,6 +54,31 @@ def _csv_or_none(values: list[str] | None) -> str | None:
     return ",".join(values) if values else None
 
 
+@router.get("/hotels/cities")
+def list_hotel_cities() -> dict[str, Any]:
+    """有在售酒店的城市目录，供酒店页城市筛选。
+
+    必须注册在 /hotels/{hotelId} 之前，否则 cities 会被当成 hotelId 吃掉。
+    返回 {list:[{id,name,hotelCount}...]}，按酒店数降序，便于默认选中货源多的城市。
+    """
+    rows = fetch_all(
+        """
+        SELECT a.id, CASE WHEN a.area_name IN ('市辖区','市辖县') AND a.area_full_name LIKE '%/%' THEN SUBSTRING_INDEX(a.area_full_name,'/',1) ELSE a.area_name END AS name, COUNT(DISTINCT h.id) AS hotel_count
+        FROM hotels h
+        JOIN areas a ON a.id = h.area_id
+        WHERE h.status_code = 'active'
+        GROUP BY a.id, a.area_name, a.area_full_name
+        HAVING COUNT(DISTINCT h.id) > 0
+        ORDER BY hotel_count DESC, a.id ASC
+        """
+    )
+    cities = [
+        {"id": int(r["id"]), "name": r["name"], "hotelCount": int(r["hotel_count"])}
+        for r in rows
+    ]
+    return {"list": cities, "total": len(cities)}
+
+
 @router.get("/hotels")
 def list_hotels(
     area_id: Annotated[

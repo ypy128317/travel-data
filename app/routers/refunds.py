@@ -256,6 +256,160 @@ def create_refund_all(
     }
 
 
+@router.get("/ai/auto-refund/candidates")
+def ai_auto_refund_candidates(
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+) -> dict[str, Any]:
+    """AI 一键退预览：列出当前用户可自动退款的订单（纯查询，无任何副作用）。
+
+    确认页先展示这些订单，默认选最近一笔作为 AI 推荐，用户看清商品/金额/时间
+    后再确认，避免「盲退最近一笔不知道退的是哪单」。
+    """
+    rows = fetch_all(
+        """
+        SELECT o.id, o.order_no, o.payable_amount, o.paid_at, o.created_at,
+               o.order_type_code,
+               COUNT(*) AS item_count,
+               GROUP_CONCAT(oi.product_name SEPARATOR '、') AS product_names,
+               SUM(
+                   oi.sale_amount - COALESCE((
+                       SELECT SUM(rr.amount) FROM refund_records rr
+                       WHERE rr.order_item_id = oi.id AND rr.status_code = 'success'
+                   ), 0)
+               ) AS refundable_amount
+        FROM orders o
+        JOIN order_items oi ON oi.order_id = o.id AND oi.user_id = o.user_id
+        WHERE o.user_id = %s AND o.status_code = 'paid'
+          AND oi.status_code IN ('paid', 'ticketed', 'completed')
+          AND oi.sale_amount > COALESCE((
+              SELECT SUM(rr.amount) FROM refund_records rr
+              WHERE rr.order_item_id = oi.id AND rr.status_code = 'success'
+          ), 0)
+          AND NOT EXISTS (
+              SELECT 1 FROM refund_requests rq
+              WHERE rq.order_item_id = oi.id AND rq.status_code IN ('pending', 'approved')
+          )
+        GROUP BY o.id, o.order_no, o.payable_amount, o.paid_at, o.created_at, o.order_type_code
+        ORDER BY o.id DESC
+        LIMIT 8
+        """,
+        (current_user_id,),
+    )
+    candidates: list[dict[str, Any]] = []
+    for r in rows or []:
+        when = r.get("paid_at") or r.get("created_at")
+        candidates.append({
+            "orderId": int(r["id"]),
+            "orderNo": r.get("order_no") or "",
+            "payableAmount": money(r.get("payable_amount") or 0),
+            "refundableAmount": money(r.get("refundable_amount") or 0),
+            "itemCount": int(r.get("item_count") or 0),
+            "productNames": r.get("product_names") or "",
+            "paidAt": format_datetime(when) if when else "",
+            "orderTypeCode": r.get("order_type_code") or "",
+        })
+    return {
+        "ok": True,
+        "candidates": candidates,
+        "recommendedOrderId": candidates[0]["orderId"] if candidates else 0,
+    }
+
+
+class AutoRefundBody(BaseModel):
+    orderId: int | None = Field(default=None, description="指定要退的订单 ID；不传则由 AI 自动选最近一笔可退款订单。")
+    reason: str = Field(default="行程取消，AI 一键退款", description="退款原因。")
+
+
+@router.post("/ai/auto-refund")
+def ai_auto_refund(
+    body: AutoRefundBody,
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """AI 一键退：一句话触发，自动完成「选单 → 申请 → 审批 → 打款 → 回补」。
+
+    把原本需要「用户填申请 + 管理员后台点通过」两步收成一次调用：
+    - 未指定订单时，AI 自动挑最近一笔「有可退明细且无在途申请」的订单；
+    - 复用整单退款规则创建申请，再复用管理员审批逻辑完成真实副作用
+      （流水、积分回退、库存回补、用户通知），不另写一套退款规则；
+    - 沙箱支付单仍走支付宝真实退款接口，演示支付单走本地演示通道。
+    """
+    order_id = body.orderId
+    if order_id is not None:
+        _ensure_order_owned(order_id, current_user_id)
+    else:
+        candidate = fetch_one(
+            """
+            SELECT o.id
+            FROM orders o
+            WHERE o.user_id = %s AND o.status_code = 'paid'
+              AND EXISTS (
+                  SELECT 1 FROM order_items oi
+                  WHERE oi.order_id = o.id AND oi.user_id = %s
+                    AND oi.status_code IN ('paid', 'ticketed', 'completed')
+                    AND oi.sale_amount > COALESCE((
+                        SELECT SUM(rr.amount) FROM refund_records rr
+                        WHERE rr.order_item_id = oi.id AND rr.status_code = 'success'
+                    ), 0)
+                    AND NOT EXISTS (
+                        SELECT 1 FROM refund_requests rq
+                        WHERE rq.order_item_id = oi.id AND rq.status_code IN ('pending', 'approved')
+                    )
+              )
+            ORDER BY o.id DESC LIMIT 1
+            """,
+            (current_user_id, current_user_id),
+        )
+        if candidate is None:
+            raise conflict("没有找到可自动退款的订单")
+        order_id = int(candidate["id"])
+
+    applied = create_refund_all(
+        RefundAllRequest(reason=body.reason), order_id, current_user_id
+    )
+    created = applied.get("items") or []
+    if not created:
+        raise conflict("该订单没有可退款的明细，或已有在途退款申请")
+
+    # 局部导入：管理员审批里已封装好流水/积分/库存/通知的全部副作用，直接复用
+    from .admin import RefundDecisionBody, approve_refund_request
+    from ..dependencies import AdminPrincipal
+
+    # 一键退是用户自助的系统自动审批，不是客服人工操作：
+    # 用系统身份（super_admin）绕过客服单笔额度限制，审计日志会记为 system:ai 操作。
+    system_principal = AdminPrincipal(
+        account_id=0,
+        username="system:ai",
+        display_name="AI 自动审批",
+        role_code="super_admin",
+    )
+    approved: list[dict[str, Any]] = []
+    for item in created:
+        approved.append(
+            approve_refund_request(
+                RefundDecisionBody(note="AI 自动审批 · " + (body.reason or "一键退款")),
+                int(item["refundRequestId"]),
+                None,  # request：C 端调用无管理端 IP，client_ip 已容错返回空串
+                system_principal,
+            )
+        )
+
+    total = round(sum(float(r["approvedAmount"]) for r in approved), 2)
+    return {
+        "orderId": order_id,
+        "refundCount": len(approved),
+        "refundedAmount": money(total),
+        "refundNos": [r["refundNo"] for r in approved],
+        "orderStatusCode": approved[-1]["orderStatusCode"],
+        "refundChannel": approved[-1]["refundChannel"],
+        "alipayRefundNo": approved[-1]["alipayRefundNo"],
+        "pointsRevoked": sum(int(r.get("pointsRevoked") or 0) for r in approved),
+        "inventoryRestored": any(bool(r.get("inventoryRestored")) for r in approved),
+        "note": body.reason,
+        "aiCoverage": 100,
+        "humanActions": 0,
+    }
+
+
 @router.get("/refund-requests")
 def list_refund_requests(
     current_user_id: Annotated[int, Depends(get_login_user_id)],

@@ -18,10 +18,14 @@ from .database import fetch_all, fetch_one
 from .dependencies import get_login_user_id
 from .routers import (
     admin,
+    admin_audit,
+    admin_catalog,
     agent,
     ai,
     alipay,
+    ar,
     auth,
+    concierge,
     coupons,
     guide_chat,
     guide_portal,
@@ -30,6 +34,7 @@ from .routers import (
     orders,
     products,
     refunds,
+    trip,
     users,
 )
 
@@ -45,11 +50,19 @@ app.include_router(orders.router)
 app.include_router(alipay.router)
 app.include_router(refunds.router)
 app.include_router(ai.router)
+app.include_router(ar.router)
+# AI 管家（ReAct 工具调用：查订单/退款/支付/攻略/天气）。
+# 必须放在 ai 之后：它自己也定义了 /todo，先注册的那个生效，
+# 这里让 ai.py 的版本胜出，管家那份作为历史保留。
+app.include_router(concierge.router)
+app.include_router(trip.router)
 app.include_router(agent.router)
 app.include_router(guides.router)
 app.include_router(guide_portal.router)
 app.include_router(guide_chat.router)
 app.include_router(admin.router)
+app.include_router(admin_catalog.router)
+app.include_router(admin_audit.router)
 app.include_router(auth.router)
 app.include_router(notifications.router)
 app.include_router(coupons.router)
@@ -74,6 +87,10 @@ def _order_maintenance_loop() -> None:
 
 @app.on_event("startup")
 def start_order_maintenance() -> None:
+    # 审计日志表自愈：老环境没有该表时自动创建，失败不阻断启动
+    from .audit_log import ensure_log_table
+
+    ensure_log_table()
     _maintenance_stop.clear()
     threading.Thread(
         target=_order_maintenance_loop, name="order-maintenance", daemon=True

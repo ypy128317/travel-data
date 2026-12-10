@@ -106,10 +106,47 @@ def require_admin(
     )
 
 
+# ---- 后台角色 ----
+# super_admin 超级管理员：全部权限，包括账号管理与审计日志
+# operator    运营：商品 / 库存 / 价格 / 内容可写；订单与退款只读
+# cs          客服：订单与退款可读，可审批小额退款（超出额度转超级管理员）
+ROLE_SUPER = "super_admin"
+ROLE_OPERATOR = "operator"
+ROLE_CS = "cs"
+
+ROLE_LABELS = {
+    ROLE_SUPER: "超级管理员",
+    ROLE_OPERATOR: "运营",
+    ROLE_CS: "客服",
+}
+
+# 客服单笔可直批的退款上限（元），超过需超级管理员处理
+CS_REFUND_LIMIT = 500.0
+
+
+def require_roles(*roles: str):
+    """角色白名单依赖工厂：Depends(require_roles(ROLE_SUPER, ROLE_OPERATOR))。"""
+
+    def _dep(
+        principal: Annotated[AdminPrincipal, Depends(require_admin)],
+    ) -> AdminPrincipal:
+        if principal.role_code not in roles:
+            allowed = "、".join(ROLE_LABELS.get(r, r) for r in roles)
+            raise forbidden(f"当前角色无权执行该操作，需要：{allowed}")
+        return principal
+
+    return _dep
+
+
+require_super_admin = require_roles(ROLE_SUPER)
+require_catalog_writer = require_roles(ROLE_SUPER, ROLE_OPERATOR)
+require_refund_reviewer = require_roles(ROLE_SUPER, ROLE_CS)
+
+
 def require_admin_operator(
     principal: Annotated[AdminPrincipal, Depends(require_admin)],
 ) -> AdminPrincipal:
-    if principal.role_code not in {"super_admin", "operator"}:
+    if principal.role_code not in {ROLE_SUPER, ROLE_OPERATOR}:
         raise forbidden("当前管理员账号没有写操作权限")
     return principal
 
