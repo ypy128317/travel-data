@@ -1561,8 +1561,17 @@ function renderAIPlan(d){
       ${d.balance_note?`<div class="note" style="margin-top:10px">⚖️ ${esc(d.balance_note)}</div>`:''}
     </div>`;
   }
+  // 住宿是「整段区间总价」，直接甩一个 ¥2316 会被当成一晚房费。
+  // 有 pricePerNight/nightCount 就摊开写，让人一眼看到单价和晚数。
+  const recPrice=x=>{
+    const total=Number(x&&x.price), per=Number(x&&x.pricePerNight), nights=Number(x&&x.nightCount);
+    if(!(total>0))return '价格详询';
+    if(String(x&&x.type||'')==='hotel'&&per>0&&nights>1)
+      return `¥${per.toFixed(0)}/晚 × ${nights}晚 = ¥${total.toFixed(0)}`;
+    return `¥${total.toFixed(0)}`;
+  };
   const recHtml=recs=>(recs||[]).filter(x=>x&&x.refId!=null).map(x=>
-    `<span class="ai-rec" onclick="aiBuy(${x.refId},'${esc(x.type||'')}','${esc(x.name||'')}')">${esc(x.name||'商品')} ${x.price!=null&&Number(x.price)>0?'¥'+Number(x.price).toFixed(0):'价格详询'} →</span>${favButton(x.type||'',x.refId,x.name||'商品',x.price,(d.city||'')+' · AI 推荐')}`
+    `<span class="ai-rec" onclick="aiBuy(${x.refId},'${esc(x.type||'')}','${esc(x.name||'')}')">${esc(x.name||'商品')} ${recPrice(x)} →</span>${favButton(x.type||'',x.refId,x.name||'商品',x.price,(d.city||'')+' · AI 推荐')}`
   ).join('');
   let html=`<div class="card" style="border-color:#fcd34d">${notice}${weatherHtml}${needsHtml}${groupHtml}
     <h2>🗺️ ${esc(d.city||'')} ${esc(d.days||'')} 日行程 ${powered}</h2>

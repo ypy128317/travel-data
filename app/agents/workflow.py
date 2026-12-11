@@ -167,7 +167,8 @@ def describe_graph() -> dict[str, Any]:
         "checkpoint": "MemorySaver（支持 interrupt 中断与 resume 恢复）",
         "nodes": [{"id": nid, "label": label} for nid, label in GRAPH_NODES],
         "tools": [
-            "get_weather", "search_kb", "search_products", "query_route", "check_availability",
+            "get_weather", "search_kb", "search_products", "search_travel_supply",
+            "query_route", "check_availability",
         ],
     }
 

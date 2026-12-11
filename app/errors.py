@@ -19,3 +19,8 @@ def not_found(message: str) -> HTTPException:
 
 def conflict(message: str) -> HTTPException:
     return HTTPException(status_code=409, detail=message)
+
+
+def too_many(message: str, retry_after: int = 0) -> HTTPException:
+    headers = {"Retry-After": str(int(retry_after))} if retry_after > 0 else None
+    return HTTPException(status_code=429, detail=message, headers=headers)

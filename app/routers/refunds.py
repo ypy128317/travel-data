@@ -372,24 +372,13 @@ def ai_auto_refund(
 
     # 局部导入：管理员审批里已封装好流水/积分/库存/通知的全部副作用，直接复用
     from .admin import RefundDecisionBody, approve_refund_request
-    from ..dependencies import AdminPrincipal
 
-    # 一键退是用户自助的系统自动审批，不是客服人工操作：
-    # 用系统身份（super_admin）绕过客服单笔额度限制，审计日志会记为 system:ai 操作。
-    system_principal = AdminPrincipal(
-        account_id=0,
-        username="system:ai",
-        display_name="AI 自动审批",
-        role_code="super_admin",
-    )
     approved: list[dict[str, Any]] = []
     for item in created:
         approved.append(
             approve_refund_request(
                 RefundDecisionBody(note="AI 自动审批 · " + (body.reason or "一键退款")),
                 int(item["refundRequestId"]),
-                None,  # request：C 端调用无管理端 IP，client_ip 已容错返回空串
-                system_principal,
             )
         )
 

@@ -41,6 +41,12 @@ DASHSCOPE_BASE_URL = os.environ.get(
 ).rstrip("/")
 MODEL_NAME = os.environ.get("MODEL_NAME", "qwen-flash")
 
+# 语音识别：标准 DashScope 兼容端点（当前的 MaaS 自定义端点不支持 ASR）
+ASR_MODEL = os.environ.get("ASR_MODEL", "qwen3-asr-flash")
+ASR_BASE_URL = os.environ.get(
+    "ASR_BASE_URL", "https://dashscope.aliyuncs.com/compatible-mode/v1"
+).rstrip("/")
+
 # 导游接单平台
 GUIDE_DEMO_PASSWORD = os.environ.get("GUIDE_DEMO_PASSWORD", "123456")
 GUIDE_PLATFORM_COMMISSION_RATE = os.environ.get(

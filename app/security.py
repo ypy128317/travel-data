@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 from datetime import datetime, timedelta
 from typing import Any
@@ -12,6 +13,43 @@ from .database import db_cursor, execute, fetch_one
 from .utils import local_now
 
 PBKDF2_ROUNDS = 120_000
+
+# 密码强度基线：后台账号一旦被撞开就是全量数据，门槛不能按 C 端来设。
+PASSWORD_MIN_LEN = 10
+PASSWORD_MAX_LEN = 64
+
+# 常见弱口令（小写比较），这些即使长度够也不放行
+_WEAK_PASSWORDS = {
+    "1234567890", "12345678910", "password12", "password123", "qwertyuiop",
+    "1qaz2wsx3e", "abcd123456", "admin12345", "administrator", "yunyou1234",
+    "travel1234", "abc1234567", "aa12345678", "woaini1314", "5201314520",
+}
+
+
+def password_problem(raw: str) -> str | None:
+    """校验后台密码强度：通过返回 None，不通过返回给用户看的原因。
+
+    规则刻意保守但可执行：≥10 位、必须同时含字母和数字、不能是常见弱口令、
+    字符种类不能过于单一（例如 Aa11111111 这种）。
+    """
+    value = raw or ""
+    if len(value) < PASSWORD_MIN_LEN:
+        return f"密码至少 {PASSWORD_MIN_LEN} 位"
+    if len(value) > PASSWORD_MAX_LEN:
+        return f"密码最长 {PASSWORD_MAX_LEN} 位"
+    if not re.search(r"[A-Za-z]", value) or not re.search(r"\d", value):
+        return "密码需要同时包含字母和数字"
+    if value.lower() in _WEAK_PASSWORDS:
+        return "该密码过于常见，请换一个"
+    if len(set(value)) < 4:
+        return "密码字符重复过多，请换一个"
+    # 连续键盘序列 / 连续数字（1234、abcd、qwer）出现 4 位以上直接拒绝
+    lowered = value.lower()
+    for seq in ("0123456789", "abcdefghijklmnopqrstuvwxyz", "qwertyuiop", "asdfghjkl", "zxcvbnm"):
+        for i in range(len(seq) - 3):
+            if seq[i:i + 4] in lowered:
+                return "密码包含连续序列，请换一个"
+    return None
 
 
 def hash_password(raw: str, salt: str | None = None) -> str:
@@ -149,19 +187,37 @@ def audit_login(
     success: bool,
     reason: str | None = None,
     user_agent: str | None = None,
+    client_ip: str = "",
 ) -> None:
-    execute(
-        """
-        INSERT INTO auth_login_audit (
-            subject_type, identifier, success, reason, user_agent, created_at
-        ) VALUES (%s, %s, %s, %s, %s, %s)
-        """,
-        (
-            subject_type,
-            identifier[:100],
-            1 if success else 0,
-            (reason or "")[:255] or None,
-            (user_agent or "")[:500] or None,
-            local_now(),
-        ),
+    """记录一次登录尝试。审计失败不能反过来影响登录，所以整段包在 try 里。"""
+    payload = (
+        subject_type,
+        identifier[:100],
+        1 if success else 0,
+        (reason or "")[:255] or None,
+        (user_agent or "")[:500] or None,
+        (client_ip or "")[:60],
+        local_now(),
     )
+    try:
+        execute(
+            """
+            INSERT INTO auth_login_audit (
+                subject_type, identifier, success, reason, user_agent, client_ip, created_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s)
+            """,
+            payload,
+        )
+    except Exception:
+        # 老环境可能还没有 client_ip 列，降级为不带 IP 写入
+        try:
+            execute(
+                """
+                INSERT INTO auth_login_audit (
+                    subject_type, identifier, success, reason, user_agent, created_at
+                ) VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (payload[0], payload[1], payload[2], payload[3], payload[4], payload[6]),
+            )
+        except Exception:
+            pass

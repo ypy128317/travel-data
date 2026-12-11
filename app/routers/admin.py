@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import threading
+import time
 from datetime import datetime, timedelta
 from typing import Annotated, Any
 
@@ -22,15 +24,8 @@ from ..config import (
     ALIPAY_PUBLIC_KEY,
 )
 from ..database import db_cursor, fetch_all, fetch_one
-from ..dependencies import (
-    CS_REFUND_LIMIT,
-    ROLE_CS,
-    AdminPrincipal,
-    require_admin,
-    require_admin_operator,
-    require_refund_reviewer,
-)
-from ..errors import bad_request, conflict, forbidden, not_found, unauthorized
+from ..dependencies import AdminPrincipal, require_admin, require_admin_operator
+from ..errors import bad_request, conflict, not_found, too_many, unauthorized
 from ..guide_dispatch_service import expire_dispatch_tasks
 from ..knowledge import KB
 from ..security import (
@@ -38,6 +33,7 @@ from ..security import (
     bearer_token,
     hash_password,
     issue_auth_session,
+    password_problem,
     revoke_auth_session,
     revoke_subject_sessions,
     verify_password,
@@ -49,6 +45,50 @@ router = APIRouter(prefix="/api/admin", tags=["admin"])
 
 MAX_LOGIN_ATTEMPTS = 5
 LOCK_MINUTES = 15
+
+# ---- 登录限流（按来源 IP）----
+# 账号级锁定只能防住「盯着一个账号打」，防不住换账号撞库，
+# 也挡不住有人故意连错 5 次把超管锁死。这里再加一层 IP 维度。
+LOGIN_WINDOW_SECONDS = 600      # 统计窗口 10 分钟
+LOGIN_MAX_FAILS_PER_IP = 10     # 窗口内同一 IP 最多失败次数
+_login_fail_bucket: dict[str, list[float]] = {}
+_login_fail_lock = threading.Lock()
+
+
+def _ip_locked_seconds(ip: str) -> int:
+    """该 IP 还需等待多少秒才能再试；0 表示放行。"""
+    if not ip:
+        return 0
+    now = time.time()
+    with _login_fail_lock:
+        stamps = [t for t in _login_fail_bucket.get(ip, []) if now - t < LOGIN_WINDOW_SECONDS]
+        if not stamps:
+            _login_fail_bucket.pop(ip, None)
+            return 0
+        _login_fail_bucket[ip] = stamps
+        if len(stamps) < LOGIN_MAX_FAILS_PER_IP:
+            return 0
+        return max(1, int(LOGIN_WINDOW_SECONDS - (now - stamps[-1])))
+
+
+def _ip_note_fail(ip: str) -> None:
+    if not ip:
+        return
+    now = time.time()
+    with _login_fail_lock:
+        _login_fail_bucket.setdefault(ip, []).append(now)
+        # 防止被大量伪造来源刷爆内存
+        if len(_login_fail_bucket) > 2000:
+            cutoff = now - LOGIN_WINDOW_SECONDS
+            for key in [k for k, v in _login_fail_bucket.items() if not v or v[-1] < cutoff]:
+                _login_fail_bucket.pop(key, None)
+
+
+def _ip_clear(ip: str) -> None:
+    if not ip:
+        return
+    with _login_fail_lock:
+        _login_fail_bucket.pop(ip, None)
 
 # 枚举中文映射
 ORDER_TYPE_LABEL = {
@@ -120,28 +160,54 @@ def _num(value: Any) -> float:
 @router.post("/login")
 def login(
     body: LoginBody,
+    request: Request,
     user_agent: Annotated[str | None, Header(alias="User-Agent")] = None,
 ) -> dict[str, Any]:
-    """管理员账号密码登录，账号与密码均来自数据库。"""
+    """管理员账号密码登录。
+
+    安全约束：
+    - 账号维度：连续 5 次密码错误锁 15 分钟（原有逻辑）
+    - IP 维度：10 分钟内失败 10 次直接拒绝，防止换账号撞库
+    - 账号不存在 / 已停用 / 密码错误统一返回同一句，避免枚举出哪些账号存在
+    - 每次尝试（成功与失败）都落登录审计并带来源 IP
+    """
     username = (body.username or "").strip().lower()
     if not username or not body.password:
         raise bad_request("请输入管理员账号和密码")
+    if len(username) > 64 or len(body.password) > 128:
+        raise unauthorized("账号或密码错误")
 
-    login_failed = False
+    ip = client_ip(request)
+    wait = _ip_locked_seconds(ip)
+    if wait > 0:
+        audit_login(
+            subject_type="admin",
+            identifier=username,
+            success=False,
+            reason="来源 IP 触发限流",
+            user_agent=user_agent,
+            client_ip=ip,
+        )
+        raise too_many(
+            f"尝试过于频繁，请 {max(1, wait // 60)} 分钟后再试",
+            retry_after=wait,
+        )
+
+    reason = ""
     with db_cursor() as (_, cursor):
         cursor.execute(
             "SELECT * FROM admin_accounts WHERE username = %s FOR UPDATE",
             (username,),
         )
         account = cursor.fetchone()
-        if account is None:
-            raise unauthorized("账号或密码错误")
-        if account["status_code"] != "active":
-            raise unauthorized("管理员账号已停用")
         now = local_now()
-        if account["locked_until"] is not None and account["locked_until"] > now:
-            raise unauthorized("登录失败次数过多，请稍后再试")
-        if not verify_password(body.password, account["password_hash"]):
+        if account is None:
+            reason = "账号不存在"
+        elif account["status_code"] != "active":
+            reason = "账号已停用"
+        elif account["locked_until"] is not None and account["locked_until"] > now:
+            reason = "账号锁定中"
+        elif not verify_password(body.password, account["password_hash"]):
             attempts = int(account["failed_login_attempts"] or 0) + 1
             locked_until = (
                 now + timedelta(minutes=LOCK_MINUTES)
@@ -158,7 +224,7 @@ def login(
                 """,
                 (attempts, locked_until, now, account["id"]),
             )
-            login_failed = True
+            reason = "密码错误"
         else:
             cursor.execute(
                 """
@@ -172,15 +238,21 @@ def login(
                 (now, now, account["id"]),
             )
 
-    if login_failed:
+    if reason:
+        _ip_note_fail(ip)
         audit_login(
             subject_type="admin",
             identifier=username,
             success=False,
-            reason="密码错误",
+            reason=reason,
             user_agent=user_agent,
+            client_ip=ip,
         )
+        if reason == "账号锁定中":
+            raise unauthorized("登录失败次数过多，请 15 分钟后再试")
         raise unauthorized("账号或密码错误")
+
+    _ip_clear(ip)
 
     token, expires_at = issue_auth_session(
         subject_type="admin",
@@ -193,6 +265,7 @@ def login(
         identifier=username,
         success=True,
         user_agent=user_agent,
+        client_ip=ip,
     )
     return {
         "ok": True,
@@ -228,10 +301,14 @@ def me(
 @router.post("/change-password")
 def change_password(
     body: ChangePasswordBody,
+    request: Request,
     principal: Annotated[AdminPrincipal, Depends(require_admin)],
 ) -> dict[str, bool]:
-    if len(body.newPassword) < 8:
-        raise bad_request("新密码至少 8 位")
+    problem = password_problem(body.newPassword)
+    if problem:
+        raise bad_request(problem)
+    if body.oldPassword == body.newPassword:
+        raise bad_request("新密码不能与原密码相同")
     account = fetch_one(
         "SELECT password_hash FROM admin_accounts WHERE id = %s",
         (principal.account_id,),
@@ -239,13 +316,32 @@ def change_password(
     if account is None:
         raise unauthorized("管理员账号不存在")
     if not verify_password(body.oldPassword, account["password_hash"]):
+        # 原密码输错同样是攻击面，记一次失败但不锁账号，避免自己把自己锁在门外
+        audit_login(
+            subject_type="admin",
+            identifier=principal.username,
+            success=False,
+            reason="修改密码时原密码错误",
+            client_ip=client_ip(request),
+        )
         raise bad_request("原密码错误")
     with db_cursor() as (_, cursor):
         cursor.execute(
-            "UPDATE admin_accounts SET password_hash = %s WHERE id = %s",
-            (hash_password(body.newPassword), principal.account_id),
+            "UPDATE admin_accounts SET password_hash = %s, failed_login_attempts = 0, "
+            "locked_until = NULL, updated_at = %s WHERE id = %s",
+            (hash_password(body.newPassword), local_now(), principal.account_id),
         )
+    # 改密后所有旧会话立即失效，强制重新登录
     revoke_subject_sessions("admin", principal.account_id)
+    record_admin_action(
+        principal,
+        "account.change_password",
+        "修改自己的登录密码",
+        target_type="admin_account",
+        target_id=principal.account_id,
+        summary=f"{principal.username} 修改了登录密码，旧会话已全部失效",
+        client_ip=client_ip(request),
+    )
     return {"ok": True}
 
 
@@ -320,7 +416,7 @@ def order_distribution() -> dict[str, Any]:
 def orders_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     """订单明细列表（含用户名）。"""
     rows = _safe_all(
-        """SELECT o.order_no, u.nickname, o.order_type_code, o.status_code,
+        """SELECT o.id, o.order_no, u.nickname, o.order_type_code, o.status_code,
                   o.payable_amount, o.paid_amount, o.created_at
            FROM orders o LEFT JOIN users u ON u.id=o.user_id
            ORDER BY o.created_at DESC LIMIT %s""",
@@ -328,10 +424,12 @@ def orders_list(limit: int = Query(default=20, ge=1, le=200)) -> dict[str, Any]:
     )
     items = [
         {
+            "id": r["id"],
             "orderNo": r["order_no"],
             "user": r.get("nickname") or "-",
             "type": ORDER_TYPE_LABEL.get(r["order_type_code"], r["order_type_code"]),
             "status": ORDER_STATUS_LABEL.get(r["status_code"], r["status_code"]),
+            "statusCode": r["status_code"],
             "payable": round(_num(r["payable_amount"]), 2),
             "paid": round(_num(r["paid_amount"]), 2),
             "createdAt": str(r["created_at"])[:19] if r.get("created_at") else "",
@@ -464,18 +562,15 @@ class RefundDecisionBody(BaseModel):
     note: str = ""
 
 
-@router.post("/refund-requests/{refundRequestId}/approve")
+@router.post(
+    "/refund-requests/{refundRequestId}/approve",
+    dependencies=[Depends(require_admin_operator)],
+)
 def approve_refund_request(
     body: RefundDecisionBody,
     refund_request_id: Annotated[int, Path(alias="refundRequestId")],
-    request: Request,
-    principal: Annotated[AdminPrincipal, Depends(require_refund_reviewer)],
 ) -> dict[str, Any]:
-    """审批通过：沙箱支付单先调真实支付宝退款，成功后写流水、回写状态、撤销积分并回补库存。
-
-    权限：超级管理员可审批任意金额；客服只能审批不超过 CS_REFUND_LIMIT 的单笔退款，
-    超出部分需转交超级管理员，避免单人决定大额资金流出。
-    """
+    """审批通过：沙箱支付单先调真实支付宝退款，成功后写流水、回写状态、撤销积分并回补库存。"""
     now = local_now()
 
     # 预检（只读）：拿到支付渠道，决定是否需要调用真实支付宝退款。
@@ -519,12 +614,6 @@ def approve_refund_request(
         )
         if approved <= 0 or approved > requested:
             raise bad_request("核准金额必须大于 0 且不超过申请金额")
-
-        # 资金出口双重约束：客服只能放行小额，大额必须升级到超级管理员
-        if principal.role_code == ROLE_CS and approved > CS_REFUND_LIMIT:
-            raise forbidden(
-                f"客服单笔审批额度为 ¥{CS_REFUND_LIMIT:.0f}，本单 ¥{approved:.2f} 需超级管理员审批"
-            )
 
         cursor.execute(
             """SELECT * FROM order_items
@@ -711,22 +800,6 @@ def approve_refund_request(
             now=now,
         )
 
-    record_admin_action(
-        principal,
-        action_code="refund.approve",
-        action_label="退款审批通过",
-        target_type="refund_request",
-        target_id=refund_request_id,
-        summary=(
-            f"通过退款申请 #{refund_request_id}，核准 ¥{approved:.2f}"
-            f"（订单 #{req['order_id']}，"
-            + ("支付宝沙箱原路退回" if alipay_result else "本地记账")
-            + "）"
-        ),
-        before={"status": "pending", "requested": requested},
-        after={"status": "success", "approved": round(approved, 2)},
-        client_ip=client_ip(request),
-    )
     return {
         "refundRequestId": refund_request_id,
         "refundNo": refund_no,
@@ -744,18 +817,19 @@ def approve_refund_request(
     }
 
 
-@router.post("/refund-requests/{refundRequestId}/reject")
+@router.post(
+    "/refund-requests/{refundRequestId}/reject",
+    dependencies=[Depends(require_admin_operator)],
+)
 def reject_refund_request(
     body: RefundDecisionBody,
     refund_request_id: Annotated[int, Path(alias="refundRequestId")],
-    request: Request,
-    principal: Annotated[AdminPrincipal, Depends(require_refund_reviewer)],
 ) -> dict[str, Any]:
     """审批驳回：不写流水，明细恢复为可再次申请退款。"""
     now = local_now()
     with db_cursor() as (_, cursor):
         cursor.execute(
-            "SELECT id, status_code, user_id, requested_amount FROM refund_requests WHERE id = %s FOR UPDATE",
+            "SELECT id, status_code, user_id FROM refund_requests WHERE id = %s FOR UPDATE",
             (refund_request_id,),
         )
         row = cursor.fetchone()
@@ -782,17 +856,6 @@ def reject_refund_request(
             ref_id=int(refund_request_id),
             now=now,
         )
-    record_admin_action(
-        principal,
-        action_code="refund.reject",
-        action_label="退款审批驳回",
-        target_type="refund_request",
-        target_id=refund_request_id,
-        summary=f"驳回退款申请 #{refund_request_id}（申请 ¥{float(row['requested_amount'] or 0):.2f}）：{body.note or '无备注'}",
-        before={"status": "pending"},
-        after={"status": "rejected"},
-        client_ip=client_ip(request),
-    )
     return {
         "refundRequestId": refund_request_id,
         "statusCode": "rejected",
@@ -881,4 +944,225 @@ def ai_ops() -> dict[str, Any]:
             "真实商品匹配与下单",
             "中转联程航班",
         ],
+    }
+
+
+# ==================== 订单详情 / 取消 / 后台代退款 ====================
+
+ITEM_STATUS_LABEL = {
+    "pending_payment": "待支付", "paid": "已支付", "ticketed": "已出票",
+    "completed": "已完成", "refunded": "已退款", "cancelled": "已取消",
+}
+PAYMENT_STATUS_LABEL = {
+    "pending": "待支付", "success": "支付成功", "failed": "支付失败", "closed": "已关闭",
+}
+
+
+def _audit(principal: AdminPrincipal, action_code: str, action_label: str,
+           target_type: str, target_id: Any, summary: str) -> None:
+    try:
+        with db_cursor() as (_, cursor):
+            cursor.execute(
+                """
+                INSERT INTO admin_operation_logs
+                    (account_id, username, role_code, action_code, action_label,
+                     target_type, target_id, summary, client_ip, created_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,'-',NOW())
+                """,
+                (principal.account_id, principal.username, principal.role_code,
+                 action_code, action_label, target_type, str(target_id), summary[:500]),
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+
+@router.get("/orders/{orderId}", dependencies=[Depends(require_admin)])
+def order_detail(order_id: Annotated[int, Path(alias="orderId")]) -> dict[str, Any]:
+    """订单详情：主单 + 明细 + 支付单 + 退款申请，运营处理异常订单用。"""
+    order = fetch_one(
+        """
+        SELECT o.*, u.nickname AS user_name, u.phone AS user_phone
+        FROM orders o LEFT JOIN users u ON u.id = o.user_id
+        WHERE o.id = %s
+        """,
+        (order_id,),
+    )
+    if order is None:
+        raise not_found("订单不存在")
+    items = fetch_all(
+        """
+        SELECT id, product_type_code, product_name, sale_amount, refunded_amount,
+               settlement_amount, status_code, travel_time, travel_end_time
+        FROM order_items WHERE order_id = %s ORDER BY id
+        """,
+        (order_id,),
+    )
+    payments = fetch_all(
+        """
+        SELECT payment_no, payment_method_code, amount, status_code, paid_at, created_at
+        FROM payments WHERE order_id = %s ORDER BY id
+        """,
+        (order_id,),
+    )
+    refunds = fetch_all(
+        """
+        SELECT id, refund_request_no, requested_amount, approved_amount,
+               status_code, requested_at
+        FROM refund_requests WHERE order_id = %s ORDER BY id
+        """,
+        (order_id,),
+    )
+    return {
+        "ok": True,
+        "order": {
+            "id": int(order["id"]),
+            "orderNo": order["order_no"],
+            "user": order.get("user_name") or "-",
+            "phone": order.get("user_phone") or "",
+            "type": ORDER_TYPE_LABEL.get(order["order_type_code"], order["order_type_code"]),
+            "statusCode": order["status_code"],
+            "status": ORDER_STATUS_LABEL.get(order["status_code"], order["status_code"]),
+            "payable": round(_num(order["payable_amount"]), 2),
+            "paid": round(_num(order["paid_amount"]), 2),
+            "refunded": round(_num(order.get("refunded_amount")), 2),
+            "settlement": round(_num(order.get("settlement_amount")), 2),
+            "createdAt": str(order["created_at"])[:19] if order.get("created_at") else "",
+            "paidAt": str(order["paid_at"])[:19] if order.get("paid_at") else "",
+        },
+        "items": [
+            {
+                "id": int(r["id"]),
+                "productName": r["product_name"],
+                "statusCode": r["status_code"],
+                "status": ITEM_STATUS_LABEL.get(r["status_code"], r["status_code"]),
+                "saleAmount": round(_num(r["sale_amount"]), 2),
+                "refundedAmount": round(_num(r.get("refunded_amount")), 2),
+                "settlementAmount": round(_num(r.get("settlement_amount")), 2),
+                "travelTime": str(r["travel_time"])[:19] if r.get("travel_time") else "",
+            }
+            for r in items
+        ],
+        "payments": [
+            {
+                "paymentNo": r["payment_no"],
+                "method": r["payment_method_code"],
+                "amount": round(_num(r["amount"]), 2),
+                "statusCode": r["status_code"],
+                "status": PAYMENT_STATUS_LABEL.get(r["status_code"], r["status_code"]),
+                "paidAt": str(r["paid_at"])[:19] if r.get("paid_at") else "",
+            }
+            for r in payments
+        ],
+        "refunds": [
+            {
+                "id": int(r["id"]),
+                "no": r["refund_request_no"],
+                "requested": round(_num(r["requested_amount"]), 2),
+                "approved": round(_num(r.get("approved_amount")), 2),
+                "statusCode": r["status_code"],
+                "requestedAt": str(r["requested_at"])[:19] if r.get("requested_at") else "",
+            }
+            for r in refunds
+        ],
+    }
+
+
+@router.post("/orders/{orderId}/cancel")
+def cancel_order_admin(
+    order_id: Annotated[int, Path(alias="orderId")],
+    principal: Annotated[AdminPrincipal, Depends(require_admin_operator)],
+) -> dict[str, Any]:
+    """运营取消待支付订单：释放占用的库存。"""
+    from . import orders as orders_router
+
+    with db_cursor() as (_, cursor):
+        cursor.execute("SELECT * FROM orders WHERE id = %s FOR UPDATE", (order_id,))
+        order = cursor.fetchone()
+        if order is None:
+            raise not_found("订单不存在")
+        if order["status_code"] != "pending_payment":
+            raise conflict("只有待支付订单可以取消；已支付订单请走退款")
+        done = orders_router._cancel_pending_order_in_tx(
+            cursor, order, "admin_cancel", local_now()
+        )
+    if not done:
+        raise conflict("取消失败，订单状态可能已变化")
+    _audit(principal, "order.cancel", "取消订单", "order", order_id,
+           f"运营取消待支付订单 {order['order_no']}")
+    return {"ok": True, "message": "订单已取消，库存已释放"}
+
+
+@router.post("/orders/{orderId}/refund-all")
+def refund_order_admin(
+    order_id: Annotated[int, Path(alias="orderId")],
+    principal: Annotated[AdminPrincipal, Depends(require_admin_operator)],
+) -> dict[str, Any]:
+    """后台整单退款：给所有可退明细建申请并立即审批，一条命令把钱退干净。"""
+    order = fetch_one("SELECT * FROM orders WHERE id = %s", (order_id,))
+    if order is None:
+        raise not_found("订单不存在")
+    if order["status_code"] in {"pending_payment", "cancelled"}:
+        raise conflict("该订单没有已支付的款项")
+
+    items = fetch_all(
+        """
+        SELECT id, user_id, sale_amount, status_code
+        FROM order_items
+        WHERE order_id = %s AND status_code IN ('paid', 'ticketed', 'completed')
+        ORDER BY id
+        """,
+        (order_id,),
+    )
+    if not items:
+        raise conflict("该订单没有可退明细")
+
+    now = local_now()
+    created: list[int] = []
+    for item in items:
+        pending = fetch_one(
+            """SELECT id FROM refund_requests
+               WHERE order_item_id = %s AND status_code IN ('pending', 'approved') LIMIT 1""",
+            (item["id"],),
+        )
+        if pending is not None:
+            continue
+        done = fetch_one(
+            """SELECT COALESCE(SUM(amount), 0) AS t FROM refund_records
+               WHERE order_item_id = %s AND status_code = 'success'""",
+            (item["id"],),
+        )
+        remaining = round(float(item["sale_amount"]) - float((done or {}).get("t") or 0), 2)
+        if remaining <= 0:
+            continue
+        with db_cursor() as (_, cursor):
+            cursor.execute(
+                """
+                INSERT INTO refund_requests (
+                    refund_request_no, order_id, order_item_id, user_id, requested_amount,
+                    approved_amount, status_code, requested_at, processed_at, created_at, updated_at
+                ) VALUES (%s,%s,%s,%s,%s,NULL,'pending',%s,NULL,%s,%s)
+                """,
+                (make_no("RR"), order_id, item["id"], item["user_id"], remaining, now, now, now),
+            )
+            created.append(int(cursor.lastrowid))
+
+    results = []
+    for rid in created:
+        try:
+            res = approve_refund_request(RefundDecisionBody(note="后台代退款"), rid)
+            results.append({"refundRequestId": rid, "ok": True,
+                            "refundChannel": (res or {}).get("refundChannel")})
+        except Exception as exc:  # noqa: BLE001
+            results.append({"refundRequestId": rid, "ok": False,
+                            "message": getattr(exc, "detail", str(exc))})
+
+    ok_count = sum(1 for r in results if r["ok"])
+    _audit(principal, "order.refund_all", "整单退款", "order", order_id,
+           f"整单退款 {order['order_no']}：新建 {len(created)} 条申请，成功 {ok_count} 条")
+    return {
+        "ok": True,
+        "message": f"已处理 {len(created)} 条明细，成功退款 {ok_count} 条",
+        "created": len(created),
+        "approved": ok_count,
+        "results": results,
     }

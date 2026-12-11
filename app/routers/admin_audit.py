@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, Path, Query, Request
@@ -23,7 +24,7 @@ from ..dependencies import (
     require_super_admin,
 )
 from ..errors import bad_request, conflict, not_found
-from ..security import hash_password, revoke_subject_sessions
+from ..security import hash_password, password_problem, revoke_subject_sessions
 from ..utils import local_now
 
 router = APIRouter(prefix="/api/admin", tags=["admin-audit"])
@@ -84,6 +85,65 @@ def list_operation_logs(
     }
 
 
+# ---------------------------------------------------------------- 登录尝试
+@router.get("/login-attempts", dependencies=[Depends(require_super_admin)])
+def list_login_attempts(
+    onlyFailed: int = Query(1, description="1=只看失败，0=全部"),
+    page: int = Query(1, ge=1),
+    size: int = Query(20, ge=1, le=200),
+) -> dict[str, Any]:
+    """后台登录尝试流水，用来发现撞库/爆破。
+
+    表里既有 C 端也有后台的记录，这里只取 admin 身份的那部分。
+    """
+    where = "WHERE subject_type = 'admin'"
+    params: list[Any] = []
+    if onlyFailed:
+        where += " AND success = 0"
+
+    total_row = fetch_one(f"SELECT COUNT(*) AS n FROM auth_login_audit {where}", params)
+    rows = fetch_all(
+        f"""SELECT identifier, success, reason, client_ip, user_agent, created_at
+            FROM auth_login_audit {where}
+            ORDER BY id DESC LIMIT %s OFFSET %s""",
+        params + [size, (page - 1) * size],
+    )
+    items = [
+        {
+            "username": r["identifier"],
+            "success": bool(r["success"]),
+            "reason": r["reason"] or "",
+            "ip": r.get("client_ip") or "—",
+            "userAgent": (r.get("user_agent") or "")[:80],
+            "createdAt": str(r["created_at"])[:19],
+        }
+        for r in rows
+    ]
+
+    # 近 24 小时概况：失败次数、独立来源 IP、被尝试的账号数
+    stat = fetch_one(
+        """SELECT COUNT(*) AS fails,
+                  COUNT(DISTINCT client_ip) AS ips,
+                  COUNT(DISTINCT identifier) AS accounts
+           FROM auth_login_audit
+           WHERE subject_type = 'admin' AND success = 0
+             AND created_at >= %s""",
+        (local_now() - timedelta(hours=24),),
+    ) or {}
+    return {
+        "ok": True,
+        "items": items,
+        "total": int(total_row["n"]) if total_row else 0,
+        "page": page,
+        "size": size,
+        "last24h": {
+            "fails": int(stat.get("fails") or 0),
+            "ips": int(stat.get("ips") or 0),
+            "accounts": int(stat.get("accounts") or 0),
+        },
+    }
+
+
 # ---------------------------------------------------------------- 管理员账号
 class AccountCreateBody(BaseModel):
     username: str
@@ -136,8 +196,9 @@ def create_account(
     username = (body.username or "").strip().lower()
     if len(username) < 3:
         raise bad_request("账号至少 3 位")
-    if len(body.password or "") < 8:
-        raise bad_request("密码至少 8 位")
+    problem = password_problem(body.password)
+    if problem:
+        raise bad_request(problem)
     if body.roleCode not in VALID_ROLES:
         raise bad_request("角色只能是 super_admin / operator / cs")
     if fetch_one("SELECT id FROM admin_accounts WHERE username = %s", (username,)):
@@ -205,8 +266,9 @@ def update_account(
             raise conflict("系统必须保留至少一个可用的超级管理员")
         changes["status_code"] = body.statusCode
     if body.newPassword:
-        if len(body.newPassword) < 8:
-            raise bad_request("密码至少 8 位")
+        problem = password_problem(body.newPassword)
+        if problem:
+            raise bad_request(problem)
         changes["password_hash"] = hash_password(body.newPassword)
     if not changes:
         raise bad_request("没有需要修改的内容")

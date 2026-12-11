@@ -69,6 +69,22 @@ TOOL_SPECS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "search_travel_supply",
+        "description": "按出发地、目的地和真实日期一次查询酒店、景点、机票、火车、汽车与接送",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "originAreaId": {"type": "integer", "description": "出发城市 area_id；本地游可不填"},
+                "destinationAreaId": {"type": "integer", "description": "目的地城市 area_id"},
+                "startDate": {"type": "string", "description": "开始日期 YYYY-MM-DD"},
+                "endDate": {"type": "string", "description": "结束日期 YYYY-MM-DD"},
+                "hotelCheckOutDate": {"type": "string", "description": "酒店离店日期 YYYY-MM-DD"},
+                "partySize": {"type": "integer", "description": "同行人数"},
+            },
+            "required": ["destinationAreaId", "startDate", "endDate"],
+        },
+    },
+    {
         "name": "query_route",
         "description": "用高德地图计算两点间真实距离与车程时间",
         "inputSchema": {
@@ -139,6 +155,41 @@ def search_products(areaId: int) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("search_products 工具失败: %s", exc)
         return {"ok": False, "areaId": areaId, "products": {}, "error": str(exc)}
+
+
+def search_travel_supply(
+    destinationAreaId: int,
+    startDate: str,
+    endDate: str,
+    originAreaId: int | None = None,
+    hotelCheckOutDate: str | None = None,
+    partySize: int = 1,
+) -> dict[str, Any]:
+    """统一六类供给检索，商品均带真实库存 ID 和出行日期。"""
+    try:
+        from ..travel_concierge import search_trip_supply
+
+        result = search_trip_supply(
+            {
+                "originCityId": originAreaId,
+                "destinationAreaId": destinationAreaId,
+                "startDate": startDate,
+                "endDate": endDate,
+                "hotelCheckOutDate": hotelCheckOutDate or endDate,
+                "partySize": partySize,
+            }
+        )
+        return {"ok": True, **result}
+    except Exception as exc:
+        logger.warning("search_travel_supply 工具失败: %s", exc)
+        return {
+            "ok": False,
+            "hotels": [],
+            "scenics": [],
+            "transfers": [],
+            "transport": [],
+            "error": str(exc),
+        }
 
 
 async def query_route(origin: str, destination: str, mode: str = "driving") -> dict[str, Any]:
@@ -212,6 +263,7 @@ TOOL_IMPL: dict[str, Callable[..., Awaitable[dict[str, Any]]] | Callable[..., di
     "get_weather": get_weather,
     "search_kb": search_kb,
     "search_products": search_products,
+    "search_travel_supply": search_travel_supply,
     "query_route": query_route,
     "check_availability": check_availability,
 }

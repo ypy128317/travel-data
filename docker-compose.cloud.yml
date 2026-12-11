@@ -86,6 +86,10 @@ services:
       MODEL_NAME: "${MODEL_NAME:-qwen-flash}"
       AMAP_KEY: "${AMAP_KEY:-}"
       AMAP_SECURITY_CODE: "${AMAP_SECURITY_CODE:-}"
+      # 微信一键登录（wx.login → jscode2session）；两项都没配时 /api/auth/wx-config 返回 false，
+      # 登录页自动只显示账号密码，不会报错。
+      WX_APPID: "${WX_APPID:-}"
+      WX_APP_SECRET: "${WX_APP_SECRET:-}"
       # 支付宝沙箱支付（ .env 中配置，未配置则前端自动回退演示支付）
       ALIPAY_ENABLED: "${ALIPAY_ENABLED:-0}"
       ALIPAY_APPID: "${ALIPAY_APPID:-}"

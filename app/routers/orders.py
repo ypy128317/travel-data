@@ -38,6 +38,10 @@ VALID_PRODUCT_TYPES = {
 REQUIRES_TRAVELER = {"flight_cabin", "train_seat", "bus_seat"}
 PAYMENT_METHODS = {"alipay", "wechat", "unionpay"}
 POINTS_PER_CURRENCY = Decimal("10")
+# 积分抵扣限幅：单笔不超过商品总额的 20%，且不超过 300 元。
+# 与 AI 报价（travel_concierge）保持同一套规则，避免手动下单被积分抵成 0 元单。
+POINT_DISCOUNT_MAX_RATIO = Decimal("0.20")
+POINT_DISCOUNT_MAX_YUAN = Decimal("300.00")
 PRODUCT_TYPE_ENUM_DESC = (
     "取值：hotel_room=酒店房型，scenic_ticket=景点票种，flight_cabin=航班舱位，"
     "train_seat=火车席位，bus_seat=汽车席位，transfer_service=接送服务。"
@@ -1455,6 +1459,20 @@ def create_order(
         points_used, point_discount = _point_discount(
             int(member_account["points_balance"]), remaining_after_coupon
         )
+        # 与 AI 报价同一套限幅：单笔积分抵扣 ≤ 商品总额 20%，且 ≤ 300 元。
+        # 不限的话余额多的用户能把整单抵成 0 元，支付页就变成"0 元待支付"。
+        cap = min(
+            goods_amount * POINT_DISCOUNT_MAX_RATIO,
+            POINT_DISCOUNT_MAX_YUAN,
+            remaining_after_coupon,
+        ).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+        if point_discount > cap:
+            point_discount = cap
+            points_used = int(
+                (point_discount * POINTS_PER_CURRENCY).to_integral_value(
+                    rounding=ROUND_DOWN
+                )
+            )
     payable_amount = (
         goods_amount - promotion_discount - coupon_discount - point_discount
     )
@@ -2299,3 +2317,113 @@ def list_order_payments(
             for row in rows
         ]
     }
+
+
+# ===== 订单评价 =====
+# 一笔订单只能评一次（order_reviews 上有 uk_user_order 唯一键），
+# 只有付过款/行程结束的订单可以评，待支付和已取消的不给评。
+REVIEWABLE_ORDER_STATUS = {"paid", "in_progress", "finished"}
+
+
+class OrderReviewRequest(BaseModel):
+    rating: int = Field(default=5, ge=1, le=5, description="评分 1~5 星")
+    comment: str = Field(default="", max_length=500, description="评价内容，最多 500 字")
+    tags: list[str] = Field(default_factory=list, description="评价标签，例如 ['讲解专业','行程合理']")
+
+
+def _review_payload(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "rating": int(row["rating"]),
+        "comment": row["comment"] or "",
+        "tags": [x for x in (row["tags"] or "").split(",") if x],
+        "productName": row["product_name"] or "",
+        "createdAt": format_datetime(row["created_at"]),
+    }
+
+
+@router.get("/orders/{orderId}/review")
+def get_order_review(
+    order_id: Annotated[
+        int,
+        Path(
+            alias="orderId",
+            description="订单 ID，对应 orders.id；必须属于当前请求头用户。",
+        ),
+    ],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """查这笔订单评没评过。列表页每张卡片进来问一次，失败也不该打扰用户。"""
+    order = _ensure_order_owned(order_id, current_user_id)
+    row = fetch_one(
+        """
+        SELECT rating, comment, tags, product_name, created_at
+        FROM order_reviews
+        WHERE order_id = %s AND user_id = %s
+        """,
+        (order_id, current_user_id),
+    )
+    return {
+        "orderId": order_id,
+        "canReview": order["status_code"] in REVIEWABLE_ORDER_STATUS,
+        "reviewed": row is not None,
+        "review": _review_payload(row) if row else None,
+    }
+
+
+@router.post("/orders/{orderId}/review")
+def create_order_review(
+    body: OrderReviewRequest,
+    order_id: Annotated[
+        int,
+        Path(
+            alias="orderId",
+            description="订单 ID，对应 orders.id；必须属于当前请求头用户。",
+        ),
+    ],
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    order = _ensure_order_owned(order_id, current_user_id)
+    if order["status_code"] not in REVIEWABLE_ORDER_STATUS:
+        raise conflict("这笔订单还没完成，暂时不能评价")
+    if fetch_one(
+        "SELECT id FROM order_reviews WHERE order_id = %s AND user_id = %s",
+        (order_id, current_user_id),
+    ):
+        raise conflict("这笔订单已经评价过了")
+
+    items = _order_items(order_id)
+    first = items[0] if items else None
+    if first is None:
+        raise bad_request("这笔订单没有可评价的商品")
+    tags = ",".join(str(t).strip()[:20] for t in (body.tags or []) if str(t).strip())[:200]
+    now = local_now()
+    with db_cursor() as (_, cursor):
+        cursor.execute(
+            """
+            INSERT INTO order_reviews (
+                order_id, user_id, order_type_code, product_type_code,
+                product_id, product_name, rating, comment, tags, created_at
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                order_id,
+                current_user_id,
+                order["order_type_code"],
+                first["product_type_code"],
+                first["product_id"],
+                first["product_name"][:200],
+                body.rating,
+                (body.comment or "").strip()[:500],
+                tags,
+                now,
+            ),
+        )
+    row = fetch_one(
+        """
+        SELECT rating, comment, tags, product_name, created_at
+        FROM order_reviews
+        WHERE order_id = %s AND user_id = %s
+        """,
+        (order_id, current_user_id),
+    )
+    return {"orderId": order_id, "reviewed": True, "review": _review_payload(row) if row else None}

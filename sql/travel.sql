@@ -70,7 +70,7 @@ CREATE TABLE suppliers (
 CREATE TABLE users (
     id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
     nickname VARCHAR(100) NOT NULL,
-    avatar_url VARCHAR(500) NULL,
+    avatar_url TEXT NULL COMMENT '头像：http 链接或 data:image base64',
     phone VARCHAR(30) NOT NULL,
     email VARCHAR(120) NOT NULL,
     gender_code VARCHAR(20) NOT NULL COMMENT '性别枚举：male=男，female=女，unknown=未知',

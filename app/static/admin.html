@@ -173,6 +173,50 @@
     table{display:block;overflow-x:auto;white-space:nowrap}
     input,select,textarea{font-size:16px !important}
   }
+
+  /* ===== 商品与库存 ===== */
+  .tabs{display:flex;gap:8px;margin-bottom:14px}
+  .tabs button{padding:8px 18px;background:#0d1428;border:1px solid var(--line);border-radius:9px;
+    color:var(--muted);font-size:12.5px;cursor:pointer;transition:.15s}
+  .tabs button:hover{color:var(--text)}
+  .tabs button.on{background:linear-gradient(135deg,#6366f135,#8b5cf624);border-color:#6366f166;
+    color:#dbe4ff;font-weight:600}
+  .btn{display:inline-block;padding:6px 13px;background:#0d1428;border:1px solid var(--line);border-radius:8px;
+    color:var(--text);font-size:12px;cursor:pointer;transition:.15s;white-space:nowrap}
+  .btn:hover{border-color:var(--primary);color:#dbe4ff}
+  .btn.pri{background:linear-gradient(135deg,#6366f1,#8b5cf6);border:0;color:#fff;font-weight:600}
+  .btn.pri:hover{filter:brightness(1.12)}
+  .btn:disabled{opacity:.5;cursor:not-allowed}
+  .btn.mini{padding:3px 9px;font-size:11px}
+  .row-acts{display:flex;gap:6px}
+  .cat-stats{display:grid;grid-template-columns:repeat(6,1fr);gap:12px;margin-bottom:16px}
+  .cat-stat{background:var(--panel2);border:1px solid var(--line);border-radius:11px;padding:12px 14px}
+  .cat-stat .n{font-size:20px;font-weight:800;color:var(--accent);line-height:1}
+  .cat-stat .l{font-size:10.5px;color:var(--muted);margin-top:5px}
+
+  /* ===== 弹窗 ===== */
+  .modal-mask{position:fixed;inset:0;background:#000000b3;display:flex;align-items:center;
+    justify-content:center;z-index:200;padding:20px}
+  .modal{width:min(760px,94vw);max-height:88vh;overflow:auto;background:linear-gradient(160deg,#1a2740,#141d36);
+    border:1px solid var(--line);border-radius:16px;padding:24px;box-shadow:0 30px 80px -20px #000}
+  .modal.wide{width:min(940px,96vw)}
+  .modal h3{font-size:15px;font-weight:700;margin-bottom:5px}
+  .modal .sub{font-size:11.5px;color:var(--muted);margin-bottom:18px}
+  .modal .row{display:flex;gap:14px;margin-bottom:14px}
+  .modal .field{flex:1;display:flex;flex-direction:column;gap:6px;min-width:0}
+  .modal .field label{font-size:11.5px;color:var(--muted)}
+  .modal .field input,.modal .field select,.modal .field textarea{padding:10px 12px;background:#0d1428;
+    border:1px solid var(--line);border-radius:9px;color:var(--text);font-size:12.5px;outline:none;font-family:inherit}
+  .modal .field input:focus,.modal .field select:focus,.modal .field textarea:focus{border-color:var(--primary)}
+  .modal .field textarea{resize:vertical;min-height:76px;line-height:1.6}
+  .modal-foot{display:flex;justify-content:flex-end;gap:10px;margin-top:10px}
+  .inv-bar{display:flex;align-items:center;gap:14px;font-size:11.5px;color:var(--muted);margin:14px 0 10px;
+    padding:10px 12px;background:#ffffff06;border:1px solid var(--line);border-radius:9px}
+  .tip-box{font-size:11.5px;color:var(--muted);line-height:1.7;background:#fbbf2412;border:1px solid #fbbf2433;
+    border-radius:9px;padding:10px 13px;margin-bottom:14px}
+
+  @media(max-width:1100px){.cat-stats{grid-template-columns:repeat(3,1fr)}}
+  @media(max-width:760px){.cat-stats{grid-template-columns:repeat(2,1fr)}.modal .row{flex-direction:column;gap:10px}}
 </style>
 </head>
 <body>
@@ -190,7 +234,11 @@
       <input v-model="lgPass" type="password" @keydown.enter="doLogin" autocomplete="current-password">
       <button class="login-btn" :disabled="lgBusy" @click="doLogin">{{ lgBusy ? '登录中…' : '登 录' }}</button>
       <div class="login-err">{{ lgErr }}</div>
-      <div class="login-tip">演示账号：<b>admin / 123456</b><br>本页面仅供项目运营人员查看平台数据</div>
+      <div class="login-tip" v-if="demoTip">
+        <b>本系统分三种身份</b><br>
+        超级管理员：全部权限 · 运营：商品与库存 · 客服：订单与退款<br>
+        <span style="opacity:.7">账号密码由超级管理员在「账号与权限」页分配，页面不再展示任何口令</span>
+      </div>
     </div>
   </div>
 
@@ -205,6 +253,7 @@
       </nav>
       <div class="side-foot">
         <div>登录身份：<span style="color:#c7d2fe">{{ who }}</span></div>
+        <div style="margin-top:5px">角色：<span class="badge" style="padding:2px 9px">{{ roleText }}</span></div>
         <button @click="changeAdminPassword">修改密码</button>
         <button @click="doLogout">退出登录</button>
       </div>
@@ -289,6 +338,198 @@
             <div v-html="tables.bookings"></div></div>
         </section>
 
+        <!-- 商品与库存 -->
+        <section v-show="current==='catalog'">
+          <div class="cat-stats">
+            <div class="cat-stat"><div class="n">{{ cat.summary.hotels || 0 }}</div><div class="l">在售酒店</div></div>
+            <div class="cat-stat"><div class="n">{{ cat.summary.hotelRooms || 0 }}</div><div class="l">房型</div></div>
+            <div class="cat-stat"><div class="n">{{ cat.summary.spots || 0 }}</div><div class="l">在售景点</div></div>
+            <div class="cat-stat"><div class="n">{{ cat.summary.ticketTypes || 0 }}</div><div class="l">票种</div></div>
+            <div class="cat-stat"><div class="n">{{ fmtNum(cat.summary.inventoryDays || 0) }}</div><div class="l">未来票务库存</div></div>
+            <div class="cat-stat"><div class="n">{{ fmtNum(cat.summary.roomNights || 0) }}</div><div class="l">未来房态</div></div>
+          </div>
+          <div class="panel">
+            <h3>商品目录</h3>
+            <div class="desc">游客端展示的酒店、景点、价格与库存都在这里维护，保存后即时生效</div>
+            <div class="tabs">
+              <button :class="{on:cat.tab==='hotels'}" @click="switchCatTab('hotels')">酒店</button>
+              <button :class="{on:cat.tab==='spots'}" @click="switchCatTab('spots')">景点</button>
+            </div>
+            <div class="toolbar">
+              <div class="search"><input v-model="cat.kw" @keydown.enter="cat.page=1;loadCatalog()" placeholder="搜索名称 / 编码 / 地址，回车查询"></div>
+              <select v-model="cat.status" @change="cat.page=1;loadCatalog()">
+                <option value="">全部状态</option>
+                <option value="active">在售</option>
+                <option value="inactive">下架</option>
+              </select>
+              <button class="btn pri" @click="cat.page=1;loadCatalog()">查询</button>
+              <button class="btn" @click="openSuppliers()">供应商管理</button>
+              <button class="btn" @click="openCreate()">+ 新建{{ cat.tab==='hotels' ? '酒店' : '景点' }}</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th>编码</th><th>名称</th><th>城市</th><th>状态</th>
+                  <th>{{ cat.tab==='hotels' ? '房型数' : '票种数' }}</th><th>操作</th>
+                </tr></thead>
+                <tbody>
+                  <tr v-for="r in cat.items" :key="r.id">
+                    <td><span class="mono">{{ cat.tab==='hotels' ? r.hotel_code : r.scenic_code }}</span></td>
+                    <td>{{ cat.tab==='hotels' ? r.hotel_name : r.scenic_name }}</td>
+                    <td>{{ r.area_name || '—' }}</td>
+                    <td><span class="bdg" :class="stCls(r.status_code)">{{ r.status_code==='active' ? '在售' : '下架' }}</span></td>
+                    <td>{{ cat.tab==='hotels' ? (r.room_types || 0) : (r.ticket_types || 0) }}</td>
+                    <td>
+                      <div class="row-acts">
+                        <button class="btn mini" @click="openEdit(cat.tab==='hotels'?'hotel':'spot', r)">编辑</button>
+                        <button class="btn mini" @click="openSub(cat.tab==='hotels'?'room':'ticket', r)">{{ cat.tab==='hotels' ? '房型' : '票种' }}</button>
+                      </div>
+                    </td>
+                  </tr>
+                  <tr v-if="!cat.items.length"><td colspan="6"><div class="empty">没有匹配的商品</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="tfoot">
+              <span>共 <b>{{ cat.total }}</b> 条 · 第 {{ cat.page }} 页</span>
+              <div class="pager">
+                <button @click="catPage(-1)">上一页</button>
+                <button @click="catPage(1)">下一页</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 操作日志 -->
+        <section v-show="current==='audit'">
+          <div class="panel">
+            <h3>操作日志</h3>
+            <div class="desc">每一次后台写操作都留痕：谁、什么时候、改了什么、改前改后是什么</div>
+            <div class="toolbar">
+              <div class="search"><input v-model="audit.action" @keydown.enter="audit.page=1;loadAudit()" placeholder="按动作前缀筛选，如 hotel. / refund. / account. / inventory."></div>
+              <button class="btn pri" @click="audit.page=1;loadAudit()">查询</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>时间</th><th>操作人</th><th>角色</th><th>动作</th><th>对象</th><th>详情</th><th>IP</th></tr></thead>
+                <tbody>
+                  <tr v-for="l in audit.items" :key="l.id">
+                    <td><span class="mono">{{ l.createdAt }}</span></td>
+                    <td>{{ l.username }}</td>
+                    <td><span class="bdg">{{ l.roleLabel }}</span></td>
+                    <td>{{ l.actionLabel }}</td>
+                    <td>{{ l.targetType }}#{{ l.targetId }}</td>
+                    <td style="white-space:normal;max-width:340px;line-height:1.6">{{ l.summary }}</td>
+                    <td><span class="mono">{{ l.ip || '—' }}</span></td>
+                  </tr>
+                  <tr v-if="!audit.items.length"><td colspan="7"><div class="empty">还没有操作记录，去商品管理改一次价格试试</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="tfoot">
+              <span>共 <b>{{ audit.total }}</b> 条 · 第 {{ audit.page }} 页</span>
+              <div class="pager"><button @click="auditPage(-1)">上一页</button><button @click="auditPage(1)">下一页</button></div>
+            </div>
+          </div>
+
+          <div class="panel" style="margin-top:16px">
+            <h3>后台登录尝试</h3>
+            <div class="desc">
+              近 24 小时：失败 <b style="color:#f87171">{{ login.fails }}</b> 次，来自
+              <b>{{ login.ips }}</b> 个来源 IP，涉及 <b>{{ login.accounts }}</b> 个账号。
+              同一 IP 10 分钟内失败满 10 次会被自动拒绝；同一账号连错 5 次锁 15 分钟。
+            </div>
+            <div class="toolbar">
+              <select v-model.number="login.onlyFailed" @change="login.page=1;loadLoginAttempts()" style="padding:7px 10px;border-radius:8px;background:#0f1729;color:#e2e8f0;border:1px solid #26344d">
+                <option :value="1">只看失败</option>
+                <option :value="0">全部尝试</option>
+              </select>
+              <button class="btn" @click="login.page=1;loadLoginAttempts()">刷新</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>时间</th><th>账号</th><th>结果</th><th>原因</th><th>来源 IP</th><th>客户端</th></tr></thead>
+                <tbody>
+                  <tr v-for="(l, i) in login.items" :key="i">
+                    <td><span class="mono">{{ l.createdAt }}</span></td>
+                    <td>{{ l.username }}</td>
+                    <td><span class="bdg" :class="l.success ? 'bd-active' : 'bd-inactive'">{{ l.success ? '成功' : '失败' }}</span></td>
+                    <td>{{ l.reason || '—' }}</td>
+                    <td><span class="mono">{{ l.ip }}</span></td>
+                    <td style="white-space:normal;max-width:300px;color:#94a3b8;font-size:12px">{{ l.userAgent || '—' }}</td>
+                  </tr>
+                  <tr v-if="!login.items.length"><td colspan="6"><div class="empty">{{ login.loading ? '加载中…' : '近 24 小时没有失败的登录尝试' }}</div></td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="tfoot">
+              <span>共 <b>{{ login.total }}</b> 条 · 第 {{ login.page }} 页</span>
+              <div class="pager"><button @click="loginPage(-1)">上一页</button><button @click="loginPage(1)">下一页</button></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 账号与权限 -->
+        <section v-show="current==='accounts'">
+          <div class="panel">
+            <h3>后台账号</h3>
+            <div class="desc">超级管理员创建运营 / 客服账号并调整角色；系统始终保留至少一个可用的超级管理员</div>
+            <div class="toolbar">
+              <button class="btn pri" @click="toggleCreate">{{ acc.creating ? '取消' : '+ 新建账号' }}</button>
+            </div>
+            <div v-if="acc.creating" style="margin-bottom:16px;background:#ffffff05;border:1px solid var(--line);border-radius:12px;padding:16px">
+              <div class="row" style="display:flex;gap:14px;margin-bottom:12px">
+                <div class="field" style="flex:1;display:flex;flex-direction:column;gap:6px">
+                  <label style="font-size:11.5px;color:var(--muted)">账号</label>
+                  <input v-model="acc.form.username" placeholder="至少 3 位" style="padding:9px 11px;background:#0d1428;border:1px solid var(--line);border-radius:9px;color:var(--text);font-size:12.5px;outline:none">
+                </div>
+                <div class="field" style="flex:1;display:flex;flex-direction:column;gap:6px">
+                  <label style="font-size:11.5px;color:var(--muted)">初始密码</label>
+                  <input v-model="acc.form.password" placeholder="至少 8 位" style="padding:9px 11px;background:#0d1428;border:1px solid var(--line);border-radius:9px;color:var(--text);font-size:12.5px;outline:none">
+                </div>
+              </div>
+              <div class="row" style="display:flex;gap:14px;margin-bottom:12px">
+                <div class="field" style="flex:1;display:flex;flex-direction:column;gap:6px">
+                  <label style="font-size:11.5px;color:var(--muted)">显示名</label>
+                  <input v-model="acc.form.displayName" placeholder="例如 运营小王" style="padding:9px 11px;background:#0d1428;border:1px solid var(--line);border-radius:9px;color:var(--text);font-size:12.5px;outline:none">
+                </div>
+                <div class="field" style="flex:1;display:flex;flex-direction:column;gap:6px">
+                  <label style="font-size:11.5px;color:var(--muted)">角色</label>
+                  <select v-model="acc.form.roleCode" style="padding:9px 11px;background:#0d1428;border:1px solid var(--line);border-radius:9px;color:var(--text);font-size:12.5px;outline:none">
+                    <option value="operator">运营（商品可写，退款不可审批）</option>
+                    <option value="cs">客服（退款可审批，商品只读）</option>
+                    <option value="super_admin">超级管理员（全部权限）</option>
+                  </select>
+                </div>
+              </div>
+              <button class="btn pri" :disabled="acc.busy" @click="createAccount">创建账号</button>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr><th>ID</th><th>账号</th><th>显示名</th><th>角色</th><th>状态</th><th>最后登录</th><th>操作</th></tr></thead>
+                <tbody>
+                  <tr v-for="a in acc.items" :key="a.id">
+                    <td><span class="mono">{{ a.id }}</span></td>
+                    <td>{{ a.username }}</td>
+                    <td>{{ a.display_name }}</td>
+                    <td>
+                      <select :value="a.role_code" @change="changeRole(a, $event.target.value)"
+                        style="padding:5px 9px;background:#0d1428;border:1px solid var(--line);border-radius:7px;color:var(--text);font-size:12px;outline:none">
+                        <option value="super_admin">超级管理员</option>
+                        <option value="operator">运营</option>
+                        <option value="cs">客服</option>
+                      </select>
+                    </td>
+                    <td><span class="bdg" :class="a.status_code==='active' ? 'bd-active' : 'bd-inactive'">{{ a.status_code==='active' ? '启用' : '停用' }}</span></td>
+                    <td>{{ a.lastLoginAt || '—' }}</td>
+                    <td><button class="btn mini" @click="toggleStatus(a)">{{ a.status_code==='active' ? '停用' : '启用' }}</button></td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
         <!-- AI 运营数据 -->
         <section v-show="current==='ai'">
           <div class="panel">
@@ -310,9 +551,246 @@
       </div>
     </div>
   </div>
-</div>
 
+  <!-- ============ 编辑商品 ============ -->
+  <div class="modal-mask" v-if="cat.editOpen" @click.self="cat.editOpen=false">
+    <div class="modal">
+      <h3>编辑{{ cat.editKind==='hotel' ? '酒店' : '景点' }}</h3>
+      <div class="sub">编码 <span class="mono">{{ cat.editForm.code }}</span> · 保存后游客端即时生效，改动会写入操作日志</div>
+      <div class="row">
+        <div class="field"><label>名称</label><input v-model="cat.editForm.name"></div>
+        <div class="field"><label>{{ cat.editKind==='hotel' ? '星级' : '景区等级' }}</label>
+          <select v-model="cat.editForm.star">
+            <option v-for="o in (cat.editKind==='hotel' ? ['5','4'] : ['5A','4A','3A'])" :key="o" :value="o">{{ o }}</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>类别编码</label><input v-model="cat.editForm.typeCode" placeholder="如 business / heritage / museum"></div>
+        <div class="field"><label>售卖状态</label>
+          <select v-model="cat.editForm.statusCode">
+            <option value="active">在售</option>
+            <option value="inactive">下架</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>地址</label><input v-model="cat.editForm.address"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>简介</label><textarea v-model="cat.editForm.summary"></textarea></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" @click="cat.editOpen=false">取消</button>
+        <button class="btn pri" :disabled="cat.busy || !canWriteCatalog" @click="saveEdit">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 新建商品 ============ -->
+  <div class="modal-mask" v-if="cat.createOpen" @click.self="cat.createOpen=false">
+    <div class="modal">
+      <h3>新建{{ cat.tab==='hotels' ? '酒店' : '景点' }}</h3>
+      <div class="sub">创建后状态为「待上架」。配好票种/房型和库存再上架，游客端才看得到</div>
+      <div class="row">
+        <div class="field"><label>名称</label>
+          <input v-model="cat.createForm.name" placeholder="如 西溪湿地·洪园">
+        </div>
+        <div class="field"><label>城市</label>
+          <select v-model="cat.createForm.areaId">
+            <option :value="0">请选择</option>
+            <option v-for="a in cat.areas" :key="a.id" :value="a.id">{{ a.name }}</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>供应商</label>
+          <select v-model="cat.createForm.supplierId">
+            <option :value="0">请选择</option>
+            <option v-for="s in cat.suppliers" :key="s.id" :value="s.id">{{ s.name }}</option>
+          </select>
+        </div>
+        <div class="field"><label>类别编码</label>
+          <input v-model="cat.createForm.typeCode" placeholder="business / heritage">
+        </div>
+        <div class="field"><label>{{ cat.tab==='hotels' ? '星级' : '景区等级' }}</label>
+          <select v-model="cat.createForm.star">
+            <option v-for="o in (cat.tab==='hotels' ? ['5','4','3'] : ['5A','4A','3A'])" :key="o" :value="o">{{ o }}</option>
+          </select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>地址</label><input v-model="cat.createForm.address"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>售价（元）</label><input type="number" v-model.number="cat.createForm.salePrice"></div>
+        <div class="field"><label>每日库存</label><input type="number" v-model.number="cat.createForm.totalInventory"></div>
+      </div>
+      <div class="sub" style="margin-top:-4px">创建时会自动生成 2 个{{ cat.tab==='hotels' ? '房型（大床/双床）' : '票种（成人/学生）' }}，并按这里的售价与库存排满未来 365 天</div>
+      <div class="row">
+        <div class="field"><label>简介</label><textarea v-model="cat.createForm.summary"></textarea></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn" @click="cat.createOpen=false">取消</button>
+        <button class="btn pri" :disabled="cat.busy" @click="saveCreate()">创建（待上架）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============ 房型 / 票种清单 ============ -->
+  <div class="modal-mask" v-if="cat.subOpen" @click.self="cat.subOpen=false">
+    <div class="modal wide">
+      <h3>{{ cat.subKind==='room' ? '房型清单' : '票种清单' }}</h3>
+      <div class="sub">{{ cat.subTitle }} · 每个{{ cat.subKind==='room' ? '房型' : '票种' }}有独立的每日价格与库存</div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr>
+            <th>名称</th><th>编码</th><th>类别</th><th>最低价</th><th>有库存天数</th>
+            <th v-if="cat.subKind==='ticket'">可用余票</th><th>状态</th><th>操作</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="s in cat.subItems" :key="s.id">
+              <td>{{ cat.subKind==='room' ? s.room_type_name : s.ticket_type_name }}</td>
+              <td><span class="mono">{{ cat.subKind==='room' ? s.room_type_code : s.ticket_type_code }}</span></td>
+              <td>{{ cat.subKind==='room' ? s.room_type_category_code : s.ticket_category_code }}</td>
+              <td>{{ s.min_price != null ? money(s.min_price) : '—' }}</td>
+              <td>{{ s.days_left || 0 }} 天</td>
+              <td v-if="cat.subKind==='ticket'">{{ s.available_sum != null ? fmtNum(s.available_sum) : '—' }}</td>
+              <td><span class="bdg" :class="stCls(s.status_code)">{{ s.status_code === 'active' ? '在售' : s.status_code }}</span></td>
+              <td><button class="btn mini" @click="openInventory(cat.subKind==='room'?'room':'ticket', s.id, (cat.subKind==='room' ? s.room_type_name : s.ticket_type_name))">调价 / 库存</button></td>
+            </tr>
+            <tr v-if="!cat.subItems.length"><td :colspan="cat.subKind==='ticket'?8:7"><div class="empty">该商品下还没有{{ cat.subKind==='room' ? '房型' : '票种' }}</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="row" style="margin-top:16px;align-items:flex-end">
+        <div class="field"><label>新增{{ cat.subKind==='room' ? '房型' : '票种' }}名称</label>
+          <input v-model="cat.subForm.name" :placeholder="cat.subKind==='room' ? '如 豪华大床房' : '如 成人票'">
+        </div>
+        <div class="field" v-if="cat.subKind==='room'" style="max-width:120px"><label>可住人数</label>
+          <input v-model="cat.subForm.maxGuests" type="number" min="1">
+        </div>
+        <div class="field" style="max-width:170px"><label>类别编码</label>
+          <input v-model="cat.subForm.categoryCode" placeholder="standard / adult">
+        </div>
+        <div class="field" style="max-width:110px"><label>&nbsp;</label>
+          <button class="btn pri" :disabled="cat.busy" @click="saveSub()">添加</button>
+        </div>
+      </div>
+      <div class="modal-foot"><button class="btn" @click="cat.subOpen=false">关闭</button></div>
+    </div>
+  </div>
+
+  <!-- ============ 调价与库存 ============ -->
+  <div class="modal-mask" v-if="cat.invOpen" @click.self="cat.invOpen=false">
+    <div class="modal wide">
+      <h3>调价与库存 · {{ cat.invTargetName }}</h3>
+      <div class="sub">按日期区间批量设置；同时填写价格和总量，才能为空白日期新建库存记录</div>
+      <div class="row">
+        <div class="field"><label>开始日期</label><input type="date" v-model="cat.invForm.fromDate"></div>
+        <div class="field"><label>结束日期</label><input type="date" v-model="cat.invForm.toDate"></div>
+      </div>
+      <div class="row">
+        <div class="field"><label>销售价（元）</label><input type="number" v-model="cat.invForm.salePrice" placeholder="留空表示不改"></div>
+        <div class="field"><label>每日总量</label><input type="number" v-model="cat.invForm.totalInventory" placeholder="留空表示不改"></div>
+        <div class="field"><label>售卖状态</label>
+          <select v-model="cat.invForm.statusCode">
+            <option value="">不改</option>
+            <option value="active">在售</option>
+            <option value="inactive">停售</option>
+          </select>
+        </div>
+      </div>
+      <div class="modal-foot" style="justify-content:flex-start">
+        <button class="btn pri" :disabled="cat.busy || !canWriteCatalog" @click="saveInventory">批量应用</button>
+      </div>
+      <div class="inv-bar"><span>未来 14 天现状 · {{ cat.invFrom }} 至 {{ cat.invTo }}</span></div>
+      <div class="table-wrap" style="max-height:250px;overflow:auto">
+        <table>
+          <thead><tr><th>日期</th><th>售价</th><th>总量</th><th>可用</th><th>已售</th><th>状态</th></tr></thead>
+          <tbody>
+            <tr v-for="d in cat.invRows" :key="d.business_date">
+              <td><span class="mono">{{ d.business_date }}</span></td>
+              <td>{{ money(d.sale_price_amount) }}</td>
+              <td>{{ d.total_inventory }}</td>
+              <td>{{ d.available_inventory }}</td>
+              <td>{{ d.sold_inventory }}</td>
+              <td><span class="bdg" :class="stCls(d.status_code)">{{ d.status_code === 'active' ? '在售' : d.status_code }}</span></td>
+            </tr>
+            <tr v-if="!cat.invRows.length"><td colspan="6"><div class="empty">未来 14 天还没有库存记录，填写价格和总量后批量应用即可生成</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="modal-foot"><button class="btn" @click="cat.invOpen=false">关闭</button></div>
+    </div>
+  </div>
+
+  <!-- ============ 供应商管理 ============ -->
+  <div class="modal-mask" v-if="cat.supOpen" @click.self="cat.supOpen=false">
+    <div class="modal wide">
+      <h3>供应商管理</h3>
+      <div class="sub">新增后可在「新建商品」里选择；停用后不能再选</div>
+      <div class="row">
+        <div class="field"><label>名称</label><input v-model="cat.supForm.name" placeholder="如 杭州西湖文旅"></div>
+        <div class="field"><label>类型</label>
+          <select v-model="cat.supForm.typeCode">
+            <option value="hotel">酒店</option><option value="scenic">景区</option>
+            <option value="flight">机票</option><option value="train">火车票</option>
+            <option value="bus">汽车票</option><option value="transfer">接送</option>
+          </select>
+        </div>
+        <div class="field"><label>城市</label>
+          <select v-model="cat.supForm.areaId"><option :value="0">请选择</option>
+            <option v-for="a in cat.areas" :key="a.id" :value="a.id">{{ a.name }}</option></select>
+        </div>
+      </div>
+      <div class="row">
+        <div class="field"><label>联系人</label><input v-model="cat.supForm.contactName"></div>
+        <div class="field"><label>电话</label><input v-model="cat.supForm.contactPhone"></div>
+      </div>
+      <div class="modal-foot"><button class="btn" @click="cat.supOpen=false">关闭</button>
+        <button class="btn pri" :disabled="!canWriteCatalog" @click="saveSupplier">新增供应商</button></div>
+      <div class="table-wrap" style="max-height:320px;overflow:auto;margin-top:12px">
+        <table>
+          <thead><tr><th>编码</th><th>名称</th><th>类型</th><th>城市</th><th>商品</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr v-for="s in cat.supList" :key="s.id">
+              <td><span class="mono">{{ s.code }}</span></td>
+              <td>{{ s.name }}</td><td>{{ s.typeLabel }}</td><td>{{ s.cityName }}</td>
+              <td>{{ s.hotelCount }} 酒店 / {{ s.spotCount }} 景点</td>
+              <td><span class="bdg" :class="stCls(s.statusCode)">{{ s.statusCode === 'active' ? '启用' : '停用' }}</span></td>
+              <td><button class="btn mini" @click="toggleSupplier(s)">{{ s.statusCode === 'active' ? '停用' : '启用' }}</button></td>
+            </tr>
+            <tr v-if="!cat.supList.length"><td colspan="7"><div class="empty">{{ cat.supLoading ? '加载中…' : '还没有供应商' }}</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+  <div class="modal-mask" v-if="pw.open" @click.self="pw.open=false">
+    <div class="modal" style="max-width:440px">
+      <h3>修改登录密码</h3>
+      <div class="sub">修改成功后所有已登录会话立即失效，需要用新密码重新登录</div>
+      <div class="field"><label>当前密码</label>
+        <input type="password" v-model="pw.oldPassword" autocomplete="current-password" placeholder="请输入当前密码"></div>
+      <div class="field"><label>新密码</label>
+        <input type="password" v-model="pw.newPassword" autocomplete="new-password" placeholder="至少 10 位，含字母和数字"></div>
+      <div class="field"><label>确认新密码</label>
+        <input type="password" v-model="pw.confirm" autocomplete="new-password" placeholder="再输入一次新密码"></div>
+      <div style="font-size:12px;color:#94a3b8;margin-top:-4px">
+        要求：不少于 10 位，同时包含字母与数字，不能是常见弱口令或连续序列
+        <span v-if="pw.newPassword" style="color:#fbbf24"> · {{ passwordIssue(pw.newPassword) || '当前新密码符合要求' }}</span>
+      </div>
+      <div class="login-err" style="margin-top:8px;color:#f87171">{{ pw.err }}</div>
+      <div class="modal-foot">
+        <button class="btn" @click="pw.open=false">取消</button>
+        <button class="btn pri" :disabled="pw.busy" @click="submitPassword">{{ pw.busy ? '提交中…' : '确认修改' }}</button>
+      </div>
+    </div>
+  </div>
+
+</div>
 <script src="/notify.js?v=20261204fix1"></script>
-<script src="/admin.js?v=20261204fix1"></script>
+<script src="/admin.js?v=20261211sec"></script>
 </body>
 </html>

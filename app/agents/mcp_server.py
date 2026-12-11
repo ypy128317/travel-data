@@ -49,6 +49,25 @@ def build_mcp_server():
         async def _search_products(areaId: int) -> dict[str, Any]:
             return await call_tool("search_products", areaId=areaId)
 
+        @mcp.tool(name="search_travel_supply", description="按日期一次查询六类真实旅行供给")
+        async def _search_travel_supply(
+            destinationAreaId: int,
+            startDate: str,
+            endDate: str,
+            originAreaId: int | None = None,
+            hotelCheckOutDate: str | None = None,
+            partySize: int = 1,
+        ) -> dict[str, Any]:
+            return await call_tool(
+                "search_travel_supply",
+                destinationAreaId=destinationAreaId,
+                startDate=startDate,
+                endDate=endDate,
+                originAreaId=originAreaId,
+                hotelCheckOutDate=hotelCheckOutDate,
+                partySize=partySize,
+            )
+
         @mcp.tool(name="query_route", description="用高德地图计算路线距离与车程时间")
         async def _query_route(origin: str, destination: str, mode: str = "driving") -> dict[str, Any]:
             return await call_tool("query_route", origin=origin, destination=destination, mode=mode)

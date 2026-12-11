@@ -16,6 +16,7 @@ import hashlib
 import hmac
 import json
 import logging
+import os
 import re
 import secrets
 import threading
@@ -209,6 +210,80 @@ def _ensure_user_by_phone(phone: str, nickname: str = "") -> tuple[dict[str, Any
         )
         return ({"id": user_id, "nickname": display, "phone": phone, "email": email,
                  "status_code": "normal"}, True)
+
+
+def _ensure_user_by_openid(openid: str, nickname: str = "") -> tuple[dict[str, Any], bool]:
+    """微信登录即注册：openid 不存在就建号（users.phone 是 NOT NULL，用 wx_ 开头的占位值）。"""
+    with db_cursor() as (_, cursor):
+        cursor.execute("SELECT * FROM users WHERE wx_openid=%s", (openid,))
+        row = cursor.fetchone()
+        if row:
+            return dict(row), False
+        display = (nickname or "").strip() or "微信用户"
+        # 占位手机号 / 邮箱都要唯一，且不能撞真实的 11 位手机号
+        tag = hashlib.sha1(openid.encode("utf-8")).hexdigest()[:12]
+        phone = f"wx_{tag}"
+        email = f"wx{tag}@wechat.local"
+        cursor.execute(
+            """INSERT INTO users (nickname, phone, email, gender_code, register_area_id, status_code,
+                                  password_hash, wx_openid)
+               VALUES (%s,%s,%s,'unknown',2,'normal',%s,%s)""",
+            (display, phone, email, hash_password(secrets.token_urlsafe(18)), openid),
+        )
+        user_id = int(cursor.lastrowid)
+        cursor.execute(
+            """INSERT INTO member_accounts (user_id, member_level_code, points_balance, total_points, growth_value)
+               VALUES (%s,'normal',100,100,0)""",
+            (user_id,),
+        )
+        return ({"id": user_id, "nickname": display, "phone": phone, "email": email,
+                 "status_code": "normal"}, True)
+
+
+# ---- 微信小程序登录 ----
+WX_APPID = os.environ.get("WX_APPID", "").strip()
+WX_APP_SECRET = os.environ.get("WX_APP_SECRET", "").strip()
+
+
+class WxLoginBody(BaseModel):
+    code: str = Field(description="wx.login 返回的临时 code，5 分钟内有效且只能用一次")
+    nickname: str | None = None
+
+
+@router.get("/wx-config")
+def wx_config() -> dict[str, Any]:
+    """前端启动时问一次：微信登录开没开。没配置 appid/secret 就返回 false，页面走密码登录。"""
+    return {"enabled": bool(WX_APPID and WX_APP_SECRET)}
+
+
+@router.post("/wx-login")
+def wx_login(body: WxLoginBody) -> dict[str, Any]:
+    if not (WX_APPID and WX_APP_SECRET):
+        raise bad_request("服务端未配置微信登录")
+    code = (body.code or "").strip()
+    if not code:
+        raise bad_request("缺少微信登录 code")
+    url = (
+        "https://api.weixin.qq.com/sns/jscode2session"
+        f"?appid={urllib.parse.quote(WX_APPID)}"
+        f"&secret={urllib.parse.quote(WX_APP_SECRET)}"
+        f"&js_code={urllib.parse.quote(code)}"
+        "&grant_type=authorization_code"
+    )
+    try:
+        with urllib.request.urlopen(url, timeout=8) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        raise bad_request("微信服务器暂时连不上，请稍后重试")
+    openid = (data or {}).get("openid")
+    if not openid:
+        # 常见：40029 code 无效（被重复使用或已过期）、40163 code 已被使用
+        raise unauthorized("微信登录失败：" + str((data or {}).get("errmsg") or "未知错误"))
+    row, created = _ensure_user_by_openid(openid, body.nickname)
+    if row.get("status_code") == "inactive":
+        raise unauthorized("账号已被禁用")
+    token = _create_session(int(row["id"]))
+    return {"ok": True, "token": token, "user": _user_public(row), "created": created}
 
 
 def _create_session(user_id: int) -> str:

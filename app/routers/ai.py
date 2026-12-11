@@ -5,13 +5,20 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import re
 from typing import Annotated, Any
 
 import httpx
 from fastapi import APIRouter, Header
 from pydantic import BaseModel, Field
 
-from ..config import DASHSCOPE_API_KEY, DASHSCOPE_BASE_URL, MODEL_NAME
+from ..config import (
+    ASR_BASE_URL,
+    ASR_MODEL,
+    DASHSCOPE_API_KEY,
+    DASHSCOPE_BASE_URL,
+    MODEL_NAME,
+)
 from ..database import fetch_all
 from ..dependencies import get_optional_user_id
 from ..knowledge import KB
@@ -754,7 +761,27 @@ SYSTEM_PROMPT = """你是一位专业旅游规划师。基于我提供的真实�
    必须保证 days_plan 数组长度 == N。"""
 
 
-async def _call_qwen(messages: list[dict[str, str]], max_tokens: int = 1200, json_mode: bool = True) -> str:
+def _loads_ai_json(content: str) -> Any:
+    """解析模型返回的 JSON：容忍 ```json 围栏、前后说明文字和尾随逗号。
+
+    模型并不总是只输出 JSON：偶尔包一层 markdown 代码块、前面加一句
+    "好的，调整如下"，或者末尾多一个逗号。直接 json.loads 会抛
+    JSONDecodeError，整个 /refine 就降级成"没改成"。这里先清洗再解析。
+    """
+    text = (content or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
+        text = re.sub(r"\s*```$", "", text)
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end != -1 and end > start:
+        text = text[start : end + 1]
+    text = re.sub(r",\s*([}\]])", r"\1", text)
+    return json.loads(text)
+
+
+async def _call_qwen(messages: list[dict[str, str]], max_tokens: int = 1200,
+                     json_mode: bool = True, timeout: float = 28.0) -> str:
     payload: dict[str, Any] = {
         "model": MODEL_NAME,
         "messages": messages,
@@ -764,7 +791,7 @@ async def _call_qwen(messages: list[dict[str, str]], max_tokens: int = 1200, jso
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     # 用 AsyncClient：等待大模型响应时不阻塞事件循环，多个用户请求互不排队
-    async with httpx.AsyncClient(timeout=28) as client:
+    async with httpx.AsyncClient(timeout=timeout) as client:
         resp = await client.post(
             f"{DASHSCOPE_BASE_URL}/chat/completions",
             headers={
@@ -816,7 +843,7 @@ async def ai_plan(req: PlanRequest) -> dict[str, Any]:
             # 避免 5 日行程 JSON 被默认 1200 截断导致 JSONDecodeError 降级。
             max_tokens=1200 + req.days * 400,
         )
-        data = json.loads(content)
+        data = _loads_ai_json(content)
         data["city"] = req.city
         data["days"] = req.days
         data["budget"] = req.budget
@@ -948,62 +975,28 @@ class RefineRequest(BaseModel):
     plan: dict[str, Any] = Field(description="当前完整行程对象")
     message: str = Field(description="用户的修改指令")
     city: str = Field(default="", description="城市名")
-    areaId: int = Field(default=0, description="目的地 city 的 area_id，用于取「可换商品」池")
-    scopeDay: int = Field(default=0, description="只允许改这一天（0=不限制）")
-    removeName: str = Field(default="", description="只允许替换这一条商品（空=不限制）")
     history: list[dict[str, str]] = Field(default_factory=list, description="对话历史")
 
 
-REFINE_SYSTEM_PROMPT = """你是旅行行程调整助手，正在按用户要求修改一份已生成好的行程。
-
-你只需要输出一份「改动清单」，不要输出完整行程。
-{
-  "changed_days": [3],
-  "changes": "一句话说明改了什么，40 字以内",
-  "budget": 5000,
-  "ops": [
-    {"day": 3, "action": "replace", "remove": "河坊街历史文化街区-成人票", "add_refId": "91", "note": "第三天下午改去六和塔，江边人少"},
-    {"day": 2, "action": "add", "add_refId": "90"},
-    {"day": 4, "action": "remove", "remove": "西溪国家湿地公园-成人票"}
-  ]
-}
-
-规则：
-1. action 只能是 replace / add / remove。
-2. replace 与 remove 的 remove 字段，必须逐字抄【当前行程】该天已有的商品 name。
-3. add_refId 必须是【可换商品】里列出的 refId 数字，不许编造。没有合适的就只删不加，不要硬凑。
-4. 用户说「换掉某个点」用 replace：remove 写原商品 name，add_refId 写替代品。
-5. 只动用户提到的天，其它天不要出现在 ops 里。
-6. note 可选，一句话描述当天变化，60 字以内。
-7. 用户只要求调整总预算时，用 budget 字段给出新数字，ops 留空即可；其它情况不要输出 budget。
-8. 只输出 JSON，不要 markdown 代码块。"""
-
-
-REFINE_REWRITE_PROMPT = """你是一位专业旅游规划师，正在帮用户调整一份已经生成好的旅行行程。
+REFINE_SYSTEM_PROMPT = """你是一位专业旅游规划师，正在帮用户调整一份已经生成好的旅行行程。
 我会给你【当前行程】的 JSON 和用户的【修改要求】。你要输出【修改后的完整行程 JSON】。
 
-输出格式与输入行程完全一致（保留 summary / days_plan / hotels / estimated_cost / tips 等字段），并额外增加两个字段：
+输出格式与输入行程完全一致（保留 summary / days_plan / hotels / estimated_cost / tips / references 等字段），并额外增加两个字段：
 {
   "changed_days": [被改动的天数编号数组，如 [2]],
   "changes": "一句话说明这次改了什么，40字以内"
 }
 
 铁律：
-1. recommendations 和 hotels 中的 refId、name、price 必须原样抄自【当前行程】已有商品，或【可换商品】里列出的商品，绝对不要编造 refId 或商品名。
+1. recommendations 和 hotels 中的 refId、name、price 必须原样来自【当前行程】中已出现的商品，绝对不要编造新的 refId 或商品名。用户要求"换掉某商品"时，只能在当前行程已有的商品里替换，或删掉，不能新增没出现过的商品。
 2. 只改动用户明确提到的部分，其它天、其它安排、预算数字尽量保持不变。
 3. days_plan 的天数、day 编号保持不变。
 4. 每天仍含 day/title/morning/afternoon/evening/recommendations。
 5. 只输出纯 JSON，不要 markdown 代码块。"""
 
 
-def _valid_refs(plan: dict[str, Any],
-                extra: list[dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
-    """收集合法商品：当前行程已出现的 + 本次「可换商品」池，用于清洗 AI 结果，防止编造。
-
-    extra 是候选池。用户说「这儿太挤了，换一个」时，替代点必然不在当前行程里；
-    若只认当前行程，AI 给出的任何替换都会被 _clean_refs 清掉，
-    表现就是 changes 文案写着换了、行程实际没变。
-    """
+def _valid_refs(plan: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """收集当前行程里出现过的所有合法商品，用于清洗 AI 结果，防止编造。"""
     valid: dict[str, dict[str, Any]] = {}
     for x in (plan.get("hotels") or []):
         if x and x.get("refId") is not None:
@@ -1012,261 +1005,21 @@ def _valid_refs(plan: dict[str, Any],
         for x in (day.get("recommendations") or []):
             if x and x.get("refId") is not None:
                 valid[str(x["refId"])] = x
-    for x in (extra or []):
-        if x and x.get("refId") is not None:
-            valid.setdefault(str(x["refId"]), x)
     return valid
 
 
 def _clean_refs(data: dict[str, Any], valid: dict[str, dict[str, Any]]) -> dict[str, Any]:
-    """剔除 AI 结果里 refId 不在合法集合中的商品，避免下单错配。
-
-    命中时用后端手里的商品数据覆盖 name/price：AI 顺手改价会让下单金额和页面显示对不上。
-    """
+    """剔除 AI 结果里 refId 不在合法集合中的商品，避免下单错配。"""
     def clean(lst: Any) -> list[Any]:
         out = []
         for x in (lst or []):
             if x and x.get("refId") is not None and str(x["refId"]) in valid:
-                src_item = valid[str(x["refId"])]
-                merged = dict(src_item)
-                merged.update({k: v for k, v in x.items() if v is not None})
-                for k in ("name", "price"):
-                    if src_item.get(k) is not None:
-                        merged[k] = src_item[k]
-                out.append(merged)
+                out.append(x)
         return out
     for day in (data.get("days_plan") or []):
         day["recommendations"] = clean(day.get("recommendations"))
     data["hotels"] = clean(data.get("hotels"))
     return data
-
-
-# AI 只需负责排期，这些字段由后端保留原值，不要求模型复述
-_REFINE_KEEP = ("order_drafts", "quote", "weather", "cost", "products")
-
-
-def _slim_plan_for_ai(plan: dict[str, Any]) -> dict[str, Any]:
-    """只把排期相关字段交给模型。
-
-    整份 plan（订单草稿、报价、天气全在里面）塞进 prompt，等于要求模型原样复述一遍，
-    输出体积直接翻倍；再碰上写死的 max_tokens 就把 JSON 截断，json.loads 崩溃。
-    """
-    def pick(x: Any) -> dict[str, Any]:
-        if not isinstance(x, dict):
-            return {}
-        keys = ("refId", "name", "type", "price", "address", "openTime",
-                "roomTypeName", "scenicSpotId")
-        return {k: x[k] for k in keys if x.get(k) is not None}
-
-    days = []
-    for d in (plan.get("days_plan") or []):
-        if not isinstance(d, dict):
-            continue
-        days.append({
-            "day": d.get("day"),
-            "date": d.get("date"),
-            "title": d.get("title"),
-            "morning": d.get("morning"),
-            "afternoon": d.get("afternoon"),
-            "evening": d.get("evening"),
-            "recommendations": [pick(x) for x in (d.get("recommendations") or [])],
-        })
-    slim = {
-        "city": plan.get("city"),
-        "days": plan.get("days"),
-        "budget": plan.get("budget"),
-        "startDate": plan.get("startDate") or plan.get("start_date"),
-        "summary": plan.get("summary"),
-        "estimated_cost": plan.get("estimated_cost"),
-        "tips": plan.get("tips"),
-        "hotels": [pick(x) for x in (plan.get("hotels") or [])],
-        "days_plan": days,
-    }
-    return {k: v for k, v in slim.items() if v is not None}
-
-
-def _restore_plan_fields(data: dict[str, Any], plan: dict[str, Any]) -> dict[str, Any]:
-    """把订单草稿、报价、天气这些非排期字段还原成原值，一次调整不该把它们弄丢。"""
-    for k in _REFINE_KEEP:
-        if k in plan:
-            data[k] = plan[k]
-    for k, v in plan.items():
-        if k not in data or data.get(k) in (None, "", [], {}):
-            data[k] = v
-    return data
-
-
-_BUDGET_HINTS = ("预算", "花费", "省钱", "便宜", "太贵", "贵了", "多少钱", "控制在", "降到", "提到")
-
-
-def _wants_budget_change(message: str) -> bool:
-    """用户这句话里有没有提钱。模型换景点时会顺手把预算也改掉（实测过一次：
-    只要求换点，它把 6000 改成了 5000），不能让它替用户做主。"""
-    m = str(message or "")
-    return any(k in m for k in _BUDGET_HINTS)
-
-
-def _same_spot(a: Any, b: Any) -> bool:
-    """判断两个名字是不是同一个点。
-
-    识景返回「杭州西湖」，行程里存「西湖风景名胜区-家庭票」，
-    互相都不包含，只能靠公共子串（>=2 字）判断。
-    """
-    ka, kb = _spot_key(a), _spot_key(b)
-    if not ka or not kb:
-        return False
-    if ka == kb or ka in kb or kb in ka:
-        return True
-    best = 0
-    for i in range(len(ka)):
-        for j in range(i + 2, len(ka) + 1):
-            seg = ka[i:j]
-            if len(seg) <= best:
-                continue
-            if seg in kb:
-                best = len(seg)
-    return best >= 2
-
-
-def _resolve_area_id(city: str) -> int:
-    """城市名 → area_id。老调用方（result 页）不传 areaId，缺了它就拿不到可换商品池。"""
-    c = str(city or "").strip()
-    if not c:
-        return 0
-    try:
-        rows = fetch_all(
-            "SELECT id FROM areas WHERE level=2 AND (area_name=%s OR area_name=%s) "
-            "ORDER BY LENGTH(area_name) LIMIT 1",
-            (c, c + "市"),
-        )
-        return int(rows[0]["id"]) if rows else 0
-    except Exception:
-        logger.exception("城市解析 area_id 失败 city=%s", c)
-        return 0
-
-
-def _spot_key(name: Any) -> str:
-    """商品名归一：后端是「河坊街历史文化街区-成人票」这种「景点-票种」，比较时只留景点部分。"""
-    return str(name or "").split("-")[0].replace("市", "").strip()
-
-
-def _resolve_op_ref(op: dict[str, Any], valid: dict[str, dict[str, Any]]) -> str:
-    """从 op 里取替代商品的 refId。模型偶尔换字段名或只给景点名，这里都兜一下。"""
-    for k in ("add_refId", "add_ref_id", "refId", "ref_id", "addId", "add_id", "id"):
-        v = op.get(k)
-        if v is not None and str(v).strip():
-            if str(v).strip() in valid:
-                return str(v).strip()
-    for k in ("add", "addName", "add_name", "name", "spot", "target"):
-        nm = op.get(k)
-        if isinstance(nm, str) and nm.strip():
-            key = _spot_key(nm)
-            for rid, item in valid.items():
-                if _spot_key(item.get("name")) == key:
-                    return rid
-            for rid, item in valid.items():
-                if key and key in _spot_key(item.get("name")):
-                    return rid
-    return ""
-
-
-def _apply_refine_ops(plan: dict[str, Any], ops: list[Any],
-                      valid: dict[str, dict[str, Any]],
-                      scope_day: int = 0, scope_name: str = "") -> tuple[dict[str, Any], list[str], list[str]]:
-    """按改动清单就地修改行程。
-
-    返回 (新行程, 已生效说明, 未生效说明)。所有商品字段一律以 valid 里的原始数据为准，
-    模型只负责「用哪个 refId」，不负责写 name/price。
-    """
-    data = json.loads(json.dumps(plan or {}))
-    days = data.get("days_plan") or []
-    by_day: dict[int, dict[str, Any]] = {}
-    for d in days:
-        if isinstance(d, dict):
-            try:
-                by_day[int(d.get("day") or 0)] = d
-            except (TypeError, ValueError):
-                continue
-
-    applied: list[str] = []
-    failed: list[str] = []
-
-    for op in (ops or []):
-        if not isinstance(op, dict):
-            continue
-        try:
-            day_no = int(op.get("day") or 0)
-        except (TypeError, ValueError):
-            continue
-        action = str(op.get("action") or "").strip().lower()
-
-        # 硬约束：用户在某个景点门口说「换个地方」，模型却常自己挑一条别的来换
-        # （实测过一次：站在西湖门口，它把第 3 天的灵隐换成了六和塔）。
-        # 这里直接按天 + 按名字卡住，超出的改动一律不执行并如实告知。
-        if scope_day and day_no != scope_day:
-            failed.append(f"只能改第{scope_day}天，已忽略第{day_no}天的改动")
-            continue
-        if scope_name and action in ("replace", "remove"):
-            if not _same_spot(op.get("remove"), scope_name):
-                failed.append(f"只能替换「{scope_name}」，已忽略「{op.get('remove')}」")
-                continue
-
-        target = by_day.get(day_no)
-        if target is None:
-            failed.append(f"第{day_no}天不存在")
-            continue
-        recs = target.get("recommendations")
-        if not isinstance(recs, list):
-            recs = []
-            target["recommendations"] = recs
-
-        if action == "replace":
-            key = _spot_key(op.get("remove"))
-            # 走 _resolve_op_ref：模型有时给数字、有时写成 addRefId、有时只给景点名
-            ref = _resolve_op_ref(op, valid)
-            item = valid.get(ref)
-            if not item:
-                failed.append(f"替代商品 {ref} 不在可换清单")
-                continue
-            idx = -1
-            for i, x in enumerate(recs):
-                if _spot_key((x or {}).get("name")) == key:
-                    idx = i
-                    break
-            if idx < 0:
-                failed.append(f"第{day_no}天没有「{op.get('remove')}」")
-                continue
-            old_name = (recs[idx] or {}).get("name")
-            recs[idx] = json.loads(json.dumps(item))
-            applied.append(f"第{day_no}天 {_spot_key(old_name)} → {_spot_key(item.get('name'))}")
-
-        elif action == "add":
-            ref = _resolve_op_ref(op, valid)
-            item = valid.get(ref)
-            if not item:
-                failed.append(f"新增商品 {ref} 不在可换清单")
-                continue
-            if any(_spot_key((x or {}).get("name")) == _spot_key(item.get("name")) for x in recs):
-                continue
-            recs.append(json.loads(json.dumps(item)))
-            applied.append(f"第{day_no}天 新增 {_spot_key(item.get('name'))}")
-
-        elif action == "remove":
-            key = _spot_key(op.get("remove"))
-            before = len(recs)
-            recs[:] = [x for x in recs if _spot_key((x or {}).get("name")) != key]
-            if len(recs) < before:
-                applied.append(f"第{day_no}天 去掉 {_spot_key(op.get('remove'))}")
-            else:
-                failed.append(f"第{day_no}天没有「{op.get('remove')}」")
-        else:
-            failed.append(f"未知动作 {action}")
-
-        note = op.get("note")
-        if isinstance(note, str) and note.strip():
-            target["note"] = note.strip()[:60]
-
-    return data, applied, failed
 
 
 def _fallback_refine(req: RefineRequest) -> dict[str, Any]:
@@ -1280,119 +1033,50 @@ def _fallback_refine(req: RefineRequest) -> dict[str, Any]:
 
 @router.post("/refine")
 async def ai_refine(req: RefineRequest) -> dict[str, Any]:
-    """多轮改行程：当前行程 + 用户指令 + 历史 → 调整后的行程。
-
-    实测过的三个坑，决定了这里为什么要这么写：
-    1) 让模型「输出修改后的完整行程」时，它会只在 changes 里写「已换成某某」，days_plan 原样抄回，
-       替换从未真正发生。所以主路径改成「模型只出改动清单（ops），后端确定性合并」。
-    2) 整份 plan（含订单草稿/报价/天气）塞进 prompt，等于要求模型复述一遍，输出被 max_tokens 截断，
-       json.loads 直接炸。所以先给 plan 瘦身，并按天数给足 max_tokens。
-    3) 「换掉这个点」要求的新景点一定不在当前行程里，若 valid 只认当前行程，
-       模型给出的替换会被 _clean_refs 全清掉。所以要传入该城市的「可换商品」池。
-    """
+    """多轮改行程：把当前行程 + 用户指令 + 历史交给 AI，返回调整后的完整行程。"""
     if not DASHSCOPE_API_KEY:
         return _fallback_refine(req)
     plan = req.plan or {}
-
-    # 可换商品池：替代点必然不在当前行程里。没传 areaId 就用城市名反查，
-    # 否则老调用方（result 页）永远拿不到可换商品，功能等于没用。
-    area_id = req.areaId or _resolve_area_id(req.city or plan.get("city"))
-    pool: list[dict[str, Any]] = []
-    if area_id:
-        try:
-            products = _collect_products(area_id, limit=10)
-            pool = list(products.get("scenics") or [])
-        except Exception:
-            logger.exception("可换商品池查询失败，降级为仅用当前行程 area_id=%s", area_id)
-
-    valid = _valid_refs(plan, pool)
-    slim = _slim_plan_for_ai(plan)
-    day_count = len(plan.get("days_plan") or []) or 3
-
+    valid = _valid_refs(plan)
     messages: list[dict[str, str]] = [{"role": "system", "content": REFINE_SYSTEM_PROMPT}]
-    messages.append({"role": "system", "content": "【当前行程 JSON】\n" + json.dumps(slim, ensure_ascii=False)})
-    if pool:
-        messages.append({
-            "role": "system",
-            "content": "【可换商品】该城市其他可下单景点（add_refId 只能取这里的 refId）：\n"
-                       + json.dumps(pool, ensure_ascii=False),
-        })
-    if req.scopeDay and req.removeName:
-        messages.append({
-            "role": "system",
-            "content": (
-                f"【硬性约束】用户就站在「{req.removeName}」这里，只要求换掉这一条。"
-                f"ops 只能包含 day={req.scopeDay} 的改动，action 必须是 replace，"
-                f"remove 必须逐字等于「{req.removeName}」。"
-                "不要动其它天、其它商品。需要补一个新点就用同一天的 add。"
-            ),
-        })
+    messages.append({"role": "system", "content": "【当前行程 JSON】\n" + json.dumps(plan, ensure_ascii=False)})
     for h in (req.history or [])[-6:]:
         if h.get("content"):
             messages.append({"role": h.get("role", "user"), "content": h["content"]})
     messages.append({"role": "user", "content": req.message})
-
     try:
-        content = await _call_qwen(messages, max_tokens=1200 + day_count * 250, json_mode=True)
-        payload = json.loads(content)
-    except Exception as exc:
-        logger.exception("AI 调整行程失败 area_id=%s", req.areaId)
-        fb = _fallback_refine(req)
-        fb["notice"] = f"AI 调整失败，行程保持原样（{type(exc).__name__}）"
-        return fb
-
-    ops = payload.get("ops") if isinstance(payload.get("ops"), list) else []
-    _raw_budget = payload.get("budget")
-    new_budget = float(_raw_budget) if isinstance(_raw_budget, (int, float)) and _raw_budget > 0 else 0.0
-    if ops or new_budget:
-        data, applied, failed = _apply_refine_ops(
-            plan, ops, valid, scope_day=req.scopeDay, scope_name=req.removeName)
-        if new_budget and not _wants_budget_change(req.message):
-            # 用户没提钱，模型却给了预算：直接丢掉，别替用户做决定
-            new_budget = 0.0
-            failed.append("未要求调整预算，已忽略模型给出的预算改动")
-        if new_budget:
-            # 纯数值类改动（预算）走动清单表达不了，单独接住，否则会被判成「没找到方案」
-            data["budget"] = new_budget
-            applied.append(f"预算改为 {int(new_budget)} 元")
-        changed = sorted({int(o.get("day") or 0) for o in ops
-                          if isinstance(o, dict) and str(o.get("day") or "").strip().isdigit()})
-        data["days_plan"] = data.get("days_plan") or []
+        content = await _call_qwen(messages, max_tokens=4000, json_mode=True, timeout=90.0)
+        try:
+            data = _loads_ai_json(content)
+        except Exception:
+            # 输出被截断 / 夹带说明文字时重试一次，并明确要求"只给完整 JSON"。
+            # 真实日志里失败大多是 "Expecting ',' delimiter" —— 输出在中间断掉了。
+            logger.warning("refine JSON 解析失败，重试一次（输出 %s 字符）", len(content))
+            retry_messages = messages + [
+                {
+                    "role": "user",
+                    "content": "上一次输出不是完整合法的 JSON。请重新输出完整 JSON："
+                               "不要解释、不要 markdown 代码块、不要在结尾省略。",
+                }
+            ]
+            content = await _call_qwen(
+                retry_messages, max_tokens=4000, json_mode=True, timeout=90.0
+            )
+            data = _loads_ai_json(content)
+        data = _clean_refs(data, valid)
         data = _align_days_to(data, plan)
         data = _normalize_coords(data)
-        data = _restore_plan_fields(data, plan)
-        data["city"] = req.city or plan.get("city", "")
-        if not new_budget:
-            data["budget"] = plan.get("budget")
-        data["ai_powered"] = True
-        data["changed_days"] = changed
-        # 文案以实际落地的改动为准：模型口头说的和 ops 里的常对不上
-        # （实测过一次：changes 写「换成六和塔」，ops 给的却是九溪烟树）
-        data["changes"] = "；".join(applied[:2]) if applied else (
-            str(payload.get("changes") or "")[:80] or "没有可以调整的安排")
-        data["refine_ops"] = {"applied": applied, "failed": failed}
-        if not applied:
-            # 模型给了清单但一条都没落地：明确说出来，别让前端显示「换好了」
-            data["notice"] = "AI 没找到合适的替换方案，行程保持原样" + (
-                f"（{failed[0]}）" if failed else "")
-        return data
-
-    # 兼容分支：模型无视指令直接给了完整行程
-    if isinstance(payload.get("days_plan"), list) and payload["days_plan"]:
-        data = _clean_refs(payload, valid)
-        data = _align_days_to(data, plan)
-        data = _normalize_coords(data)
-        data = _restore_plan_fields(data, plan)
         data["city"] = req.city or plan.get("city", "")
         data["budget"] = plan.get("budget")
         data["ai_powered"] = True
         if not data.get("references"):
             data["references"] = plan.get("references", [])
         return data
-
-    fb = _fallback_refine(req)
-    fb["notice"] = "AI 没有返回可用的调整方案，行程保持原样"
-    return fb
+    except Exception as exc:
+        fb = _fallback_refine(req)
+        logger.warning("行程微调失败: %s", exc)
+        fb["notice"] = "AI 这次没给出可用的调整（可能超时或返回格式异常），已保留原行程，稍后再试一次"
+        return fb
 
 
 # ==================== AI 随行导游（景点 RAG 讲解） ====================
@@ -1403,6 +1087,7 @@ class GuideRequest(BaseModel):
     question: str = Field(default="", description="追问；为空则是首次讲解")
     history: list[dict[str, str]] = Field(default_factory=list, description="对话历史")
     context: str = Field(default="", description="当天行程安排原文，供知识库未覆盖城市时讲解")
+    brief: bool = Field(default=False, description="现场速讲模式：用户站在景点前听，只讲一百多字")
 
 
 GUIDE_SYSTEM_PROMPT = """你是景区的 AI 随行导游"小云"，正在给站在景点前的游客做现场讲解。
@@ -1448,6 +1133,13 @@ async def ai_guide(req: GuideRequest) -> dict[str, Any]:
         system += "\n\n（知识库暂无该景点资料，请用通用常识做简短介绍，并提醒游客资料有限。）"
     if (req.context or "").strip():
         system += "\n\n【当天行程安排（本次行程原文，讲解要围绕它）】\n" + req.context.strip()
+    # 现场速讲：用户就站在景点前、一边看一边听，长段历史念完人已经走了
+    if getattr(req, "brief", False):
+        system += (
+            "\n\n【现场速讲】游客正站在景点前用手机听，请把讲解压到 110~140 字："
+            "第一句说清这是什么，第二句只讲一个最值得看的点，最后一句给一条实用提示。"
+            "不要展开完整历史脉络，不要罗列多个小景点。"
+        )
     messages: list[dict[str, str]] = [{"role": "system", "content": system}]
     for h in (req.history or [])[-6:]:
         if h.get("content"):
@@ -1575,7 +1267,7 @@ async def ai_group_plan(req: GroupPlanRequest) -> dict[str, Any]:
             ],
             max_tokens=2000,
         )
-        data = json.loads(content)
+        data = _loads_ai_json(content)
         data["city"] = req.city
         data["days"] = req.days
         data["budget"] = req.budget
@@ -1668,6 +1360,63 @@ async def ai_tts(req: TtsRequest) -> dict[str, Any]:
     except Exception as exc:
         logger.warning("TTS 合成失败: %s", exc)
         return {"ok": False, "message": "语音合成暂时不可用"}
+
+
+# ==================== 语音识别（按住说话 → 文本） ====================
+class AsrRequest(BaseModel):
+    audio: str = Field(default="", description="音频 base64 或 data URL（data:audio/wav;base64,...）。")
+    format: str = Field(default="wav", description="音频格式：wav / mp3 / m4a。")
+
+
+@router.post("/asr")
+async def ai_asr(req: AsrRequest) -> dict[str, Any]:
+    """把一段录音转成文字，供「按住说话」使用。
+
+    走 DashScope 兼容端点的 qwen3-asr-flash：input_audio 只认 data URL，
+    传纯 base64 会被当成 URL 解析而报 400，所以这里统一补成 data:audio/...;base64,。
+    """
+    audio = (req.audio or "").strip()
+    if not audio:
+        return {"ok": False, "text": "", "message": "没有音频"}
+    if not DASHSCOPE_API_KEY:
+        return {"ok": False, "text": "", "message": "语音识别未配置"}
+    data = audio if audio.startswith("data:") else (
+        f"data:audio/{req.format or 'wav'};base64,{audio}"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=60) as client:
+            resp = await client.post(
+                ASR_BASE_URL + "/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {DASHSCOPE_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": ASR_MODEL,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "input_audio", "input_audio": {"data": data}}
+                            ],
+                        }
+                    ],
+                },
+            )
+            payload = resp.json()
+        if resp.status_code != 200:
+            message = ((payload.get("error") or {}).get("message")
+                       or payload.get("message") or "识别失败")
+            logger.warning("ASR 失败: %s", str(message)[:200])
+            return {"ok": False, "text": "", "message": str(message)[:120]}
+        text = (
+            ((payload.get("choices") or [{}])[0].get("message", {}) or {}).get("content")
+            or ""
+        ).strip()
+        return {"ok": True, "text": text}
+    except Exception as exc:
+        logger.warning("ASR 调用异常: %s", exc)
+        return {"ok": False, "text": "", "message": "语音识别暂时不可用"}
 
 
 # ==================== 镜头识景（拍照 → 视觉识别 → 库内核对 → 讲解） ====================
@@ -1817,9 +1566,13 @@ async def vision_guide(req: VisionGuideRequest) -> dict[str, Any]:
 
     # 3) 命中库内景点 → 复用 /guide 生成讲解
     if spot:
+        # 讲解必须用「这个景点自己所在的城市」，不能用客户端传进来的城市。
+        # 用错城市会拿别的城市的攻略去讲，模型看到不一致就会开口纠正用户
+        # （"您可能记错了哦～亚龙湾其实在三亚"），实测每一张图都会这样。
+        guide_city = (spot.get("city") or "").strip() if isinstance(spot, dict) else ""
         guided = await ai_guide(GuideRequest(
-            spot=spot["name"], city=req.city,
-            question="", history=[], context="",
+            spot=spot["name"], city=guide_city,
+            question="", history=[], context="", brief=True,
         ))
         answer = guided.get("answer") or ""
         return {
@@ -1838,13 +1591,15 @@ async def vision_guide(req: VisionGuideRequest) -> dict[str, Any]:
     # 4) 库里没匹配到，但模型有高置信名字：直接用它做通用讲解（明确标注未收录）
     if vision_names and confidence >= 0.55:
         guess = vision_names[0]
+        # 库里没有这个景点，就不知道它在哪个城市。此时绝不能拿 req.city 当它的城市，
+        # 否则讲解会变成"你拍的不是这里的，这里应该是XX"。
         guided = await ai_guide(GuideRequest(
-            spot=guess, city=req.city, question="", history=[], context="",
+            spot=guess, city="", question="", history=[], context="", brief=True,
         ))
         return {
             "ok": True,
             "recognized": False,
-            "spot": {"id": 0, "name": guess, "city": req.city, "cover": ""},
+            "spot": {"id": 0, "name": guess, "city": "", "cover": ""},
             "answer": guided.get("answer") or "",
             "scene": scene,
             "confidence": confidence,
@@ -1869,4 +1624,461 @@ async def vision_guide(req: VisionGuideRequest) -> dict[str, Any]:
         "candidates": candidates,
         "visionCandidates": candidates,
         "sources": [],
+    }
+
+
+# ==================== AI 主动待办 ====================
+
+@router.get("/todo")
+async def ai_todo(
+    authorization: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """AI 主动待办：不等用户问，先把「现在需要动手的事」列出来。
+
+    只做三类判据明确的：
+    1. 待支付订单（有支付时限，最紧急）
+    2. 48 小时内要出行、票已付但还没用
+    3. 7 天内过期的优惠券
+
+    每一类单独 try：某一类查询失败（字段变动/表缺失）不影响其余两类，
+    避免整块功能因为一个字段消失而静默变空。
+    """
+    user_id = get_optional_user_id(authorization)
+    if not user_id:
+        return {"ok": True, "items": [], "login_required": True}
+
+    items: list[dict[str, Any]] = []
+
+    # 1) 待支付：按「下单后 30 分钟内需完成支付」估算剩余时间
+    try:
+        rows = fetch_all(
+            """
+            SELECT order_no, payable_amount,
+                   TIMESTAMPDIFF(MINUTE, created_at, NOW()) AS elapsed
+            FROM orders
+            WHERE user_id = %s AND status_code = 'pending_payment'
+            ORDER BY created_at DESC
+            LIMIT 1
+            """,
+            (user_id,),
+        )
+        if rows:
+            r = rows[0]
+            left = max(0, 30 - int(r.get("elapsed") or 0))
+            amount = float(r.get("payable_amount") or 0)
+            # 关单任务并未常驻运行，所以只在这单还在 30 分钟内时才敢说"会自动关闭"，
+            # 超时的老单据只陈述"待支付"，不承诺系统会替它收尾。
+            tail = f"{left} 分钟后自动关闭" if left > 0 else "待支付"
+            items.append({
+                "type": "pay",
+                "icon": "💳",
+                "title": f"有 ¥{amount:.0f} 的订单还没付",
+                "detail": f"订单 {r.get('order_no')} · {tail}",
+                "cta": "去支付",
+                "page": "/pages/orders/orders",
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("todo 待支付查询失败: %s", exc)
+
+    # 2) 48 小时内出行
+    try:
+        rows = fetch_all(
+            """
+            SELECT o.order_no, i.product_name,
+                   DATE_FORMAT(i.travel_time, '%%m-%%d %%H:%%i') AS travel_text,
+                   TIMESTAMPDIFF(HOUR, NOW(), i.travel_time) AS hours
+            FROM order_items i
+            JOIN orders o ON o.id = i.order_id
+            WHERE i.user_id = %s
+              AND i.status_code IN ('paid', 'ticketed')
+              AND i.travel_time IS NOT NULL
+              AND i.travel_time BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 48 HOUR)
+            ORDER BY i.travel_time ASC
+            LIMIT 1
+            """,
+            (user_id,),
+        )
+        if rows:
+            r = rows[0]
+            h = int(r.get("hours") or 0)
+            when = "今天" if h < 12 else ("明天" if h < 36 else "后天")
+            items.append({
+                "type": "trip",
+                "icon": "🎒",
+                "title": f"{when}就要出发了",
+                "detail": f"{r.get('travel_text') or ''} · {r.get('product_name') or '行程项目'}",
+                "cta": "看订单",
+                "page": "/pages/orders/orders",
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("todo 出行查询失败: %s", exc)
+
+    # 3) 券将过期
+    try:
+        rows = fetch_all(
+            """
+            SELECT COUNT(*) AS n, DATEDIFF(MIN(valid_until), NOW()) AS days
+            FROM user_coupons
+            WHERE user_id = %s AND status_code = 'available'
+              AND valid_until BETWEEN NOW() AND DATE_ADD(NOW(), INTERVAL 7 DAY)
+            """,
+            (user_id,),
+        )
+        if rows and int(rows[0].get("n") or 0) > 0:
+            n = int(rows[0]["n"])
+            days = int(rows[0].get("days") or 0)
+            when = "今天" if days <= 0 else f"{days} 天后"
+            items.append({
+                "type": "coupon",
+                "icon": "🎁",
+                "title": f"{n} 张券快过期了",
+                "detail": f"最晚{when}到期，别浪费",
+                "cta": "去用券",
+                "page": "/pages/coupons/coupons",
+            })
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("todo 优惠券查询失败: %s", exc)
+
+    return {"ok": True, "items": items}
+
+
+# ==================== 出行前检查：闭馆日 / 预约窗口 ====================
+
+class PlanCheckBody(BaseModel):
+    startDate: str = Field(default="", description="出发日期 YYYY-MM-DD；缺省则按今天算")
+    daysPlan: list[dict[str, Any]] = Field(default_factory=list, description="days_plan 原样传入")
+    rawInput: str = Field(default="", description="用户原始需求，用来识别同行人群（老人/小孩等）")
+    weatherBadDays: list[str] = Field(default_factory=list, description="天气接口返回的恶劣天气日期")
+
+
+_WEEK_CN = {1: "周一", 2: "周二", 3: "周三", 4: "周四", 5: "周五", 6: "周六", 7: "周日"}
+
+# 同行人群与景点类型的冲突规则。
+# 这是"识别到了却做不到"的补丁：提示词里写了"减少步行强度"，但没有任何一处真的拦住。
+_ELDERLY_WORDS = ("老人", "长辈", "父母", "爸妈", "老年", "轮椅", "腿脚", "行动不便", "拄拐")
+_KID_WORDS = ("小孩", "孩子", "亲子", "儿童", "带娃", "宝宝", "婴儿", "婴儿车")
+
+# 需要坐船/涉水、长距离步行、爬升的类别，对老人不友好
+_ELDERLY_RISK = {"beach", "theme_water", "mountain", "snow", "forest"}
+# 高强度爬升，对小孩不友好
+_KID_RISK = {"mountain", "snow"}
+# 恶劣天气下不宜安排的户外类别
+_OUTDOOR_RISK = {"beach", "mountain", "forest", "wetland", "snow", "ecological", "theme_water"}
+
+_TYPE_CN = {
+    "beach": "海滨（多需乘船/涉水）",
+    "theme_water": "水上乐园",
+    "mountain": "山地（需爬升）",
+    "snow": "冰雪景区",
+    "forest": "森林公园（步行距离长）",
+    "wetland": "湿地公园",
+    "ecological": "生态景区",
+}
+
+
+def _parse_day(value: Any) -> Any:
+    """把 'YYYY-MM-DD' 解析成 date；解析不了返回 None。"""
+    from datetime import datetime as _dt
+
+    text = str(value or "").strip()[:10]
+    if not text:
+        return None
+    try:
+        return _dt.strptime(text.replace("/", "-"), "%Y-%m-%d").date()
+    except ValueError:
+        return None
+
+
+@router.post("/plan-check")
+async def plan_check(body: PlanCheckBody) -> dict[str, Any]:
+    """行程体检：每个景点在安排的那天闭不闭馆、预约窗口够不够。
+
+    只对库里有规则的景点下结论；没收录的明确说"未收录"，
+    不拿"应该是开放的"去糊弄——用户按错误提示跑一趟的代价太大。
+    """
+    from datetime import date as _date
+    from datetime import timedelta as _td
+
+    start = _parse_day(body.startDate) or _date.today()
+    days = body.daysPlan or []
+
+    # 收集所有要检查的景点 id
+    wanted: list[tuple[int, str]] = []  # (spotId, name)
+    plan_rows: list[dict[str, Any]] = []
+    for i, d in enumerate(days):
+        if not isinstance(d, dict):
+            continue
+        day_no = int(d.get("day") or (i + 1))
+        # 优先用行程里已经算好的日期；没有就按出发日 + (天-1) 推
+        day_date = _parse_day(d.get("date")) or (start + _td(days=day_no - 1))
+        for r in (d.get("recommendations") or []):
+            if not isinstance(r, dict):
+                continue
+            if (r.get("type") or "") != "scenic":
+                continue
+            sid = int(r.get("scenicSpotId") or 0)
+            name = str(r.get("name") or "未命名景点")
+            plan_rows.append({"day": day_no, "date": day_date, "sid": sid, "name": name})
+            if sid > 0:
+                wanted.append((sid, name))
+
+    rules: dict[int, dict[str, Any]] = {}
+    if wanted:
+        ids = sorted({sid for sid, _ in wanted})
+        placeholders = ",".join(["%s"] * len(ids))
+        rows = fetch_all(
+            f"""
+            SELECT s.id, s.scenic_name, s.scenic_type_code,
+                   r.closed_weekdays, r.advance_days_min,
+                   r.reservation_note, r.verified
+            FROM scenic_spots s
+            LEFT JOIN scenic_visit_rules r ON r.scenic_spot_id = s.id
+            WHERE s.id IN ({placeholders})
+            """,
+            tuple(ids),
+        )
+        for r in rows:
+            rules[int(r["id"])] = r
+
+    today = _date.today()
+    issues: list[dict[str, Any]] = []
+    unknown = 0
+
+    # 同行人群：从用户原话里识别，识别不到就当没有
+    text = body.rawInput or ""
+    has_elderly = any(w in text for w in _ELDERLY_WORDS)
+    has_kid = any(w in text for w in _KID_WORDS)
+    bad_days = {str(x)[:10] for x in (body.weatherBadDays or [])}
+
+    for item in plan_rows:
+        sid = item["sid"]
+        name = item["name"]
+        day_no = item["day"]
+        day_date = item["date"]
+        row = rules.get(sid)
+        where = f"第 {day_no} 天（{day_date.strftime('%m-%d')} {_WEEK_CN[day_date.isoweekday()]}）"
+
+        if not row or row.get("closed_weekdays") is None and row.get("advance_days_min") is None:
+            unknown += 1
+            issues.append({
+                "level": "unknown",
+                "day": day_no,
+                "name": name,
+                "msg": f"{where}「{name}」未收录闭馆与预约规则，出行前请自行确认",
+            })
+            continue
+
+        closed = str(row.get("closed_weekdays") or "")
+        if closed:
+            days_off = {int(x) for x in closed.split(",") if x.strip().isdigit()}
+            if day_date.isoweekday() in days_off:
+                issues.append({
+                    "level": "error",
+                    "day": day_no,
+                    "name": name,
+                    "msg": f"{where}「{name}」闭馆，这天去会白跑，建议挪一天",
+                })
+
+        adv = row.get("advance_days_min")
+        if adv is not None:
+            left = (day_date - today).days
+            if 0 <= left < int(adv):
+                issues.append({
+                    "level": "warn",
+                    "day": day_no,
+                    "name": name,
+                    "msg": f"「{name}」需提前 {int(adv)} 天预约，现在只剩 {left} 天，可能已约满",
+                })
+
+        stype = str((row or {}).get("scenic_type_code") or "")
+
+        # 人群约束：以前只在提示词里写"减少步行强度"，实际没有任何地方拦，
+        # 结果就是"带老人"的行程照样排海岛、爬山。这里把它变成硬检查。
+        if stype:
+            if has_elderly and stype in _ELDERLY_RISK:
+                issues.append({
+                    "level": "warn",
+                    "day": day_no,
+                    "name": name,
+                    "msg": f"{where}「{name}」是{_TYPE_CN.get(stype, stype)}，同行有老人，建议换成省力的点",
+                })
+            elif has_kid and stype in _KID_RISK:
+                issues.append({
+                    "level": "warn",
+                    "day": day_no,
+                    "name": name,
+                    "msg": f"{where}「{name}」是{_TYPE_CN.get(stype, stype)}，带小孩走完全程偏累",
+                })
+
+        # 天气：这天有恶劣天气，却仍排了户外项目
+        if day_date.strftime("%Y-%m-%d") in bad_days and stype in _OUTDOOR_RISK:
+            issues.append({
+                "level": "error",
+                "day": day_no,
+                "name": name,
+                "msg": f"{where}有恶劣天气，但「{name}」是户外项目，建议换成室内备选",
+            })
+
+    errors = sum(1 for x in issues if x["level"] == "error")
+    warns = sum(1 for x in issues if x["level"] == "warn")
+
+    return {
+        "ok": True,
+        "checked": len(plan_rows),
+        "errors": errors,
+        "warns": warns,
+        "unknown": unknown,
+        "issues": issues,
+        "note": "闭馆与预约信息来自库内规则，兜底提示仅供参考，最终以景区公告为准",
+    }
+
+
+
+# ==================== 当日路线讲解（地图页） ====================
+# 小程序地图页把「今天这几个点 + 段与段的实测距离」发过来，这里讲成人话：
+# 先干嘛、怎么过去、哪一步容易踩坑。没配 Key 或模型抽风时用本地模板兜底，不抛错。
+
+class RouteGuideSpot(BaseModel):
+    name: str = Field(default="", description="景点名")
+    kmFromPrev: float = Field(default=0, description="与上一站的直线/驾车距离，公里；第一站为 0")
+    minsFromPrev: int = Field(default=0, description="与上一站的预计耗时，分钟；第一站为 0")
+
+
+class RouteGuideRequest(BaseModel):
+    city: str = Field(default="", description="城市名")
+    day: int = Field(default=1, description="第几天")
+    dayTitle: str = Field(default="", description="当天主题，如「地标初访」")
+    totalKm: float = Field(default=0, description="当天总里程，公里")
+    totalMinutes: int = Field(default=0, description="当天在路上的总耗时，分钟")
+    weather: str = Field(default="", description="当天天气概述")
+    spots: list[RouteGuideSpot] = Field(default_factory=list, description="当天按顺序的景点")
+
+
+def _route_how(km: float, mins: int) -> str:
+    """按距离给一句怎么走的建议，和真实耗时一起说，避免「2 公里建议打车」这种。"""
+    if km <= 0:
+        return "就是这一站，慢慢逛"
+    if km <= 1.2:
+        return f"步行约 {km:.1f} 公里，{max(mins, 5)} 分钟左右，沿途就是风景"
+    if km <= 5:
+        return f"打车约 {km:.1f} 公里、{max(mins, 10)} 分钟，地铁/公交也顺路"
+    return f"开车约 {km:.1f} 公里，留 {max(mins, 20)} 分钟，路上别卡太紧"
+
+
+def _fallback_route_guide(req: "RouteGuideRequest") -> dict[str, Any]:
+    """没有模型时的兜底：用距离和顺序拼一段照样能读的讲解。"""
+    spots = [s for s in (req.spots or []) if (s.name or "").strip()]
+    if not spots:
+        return {
+            "overview": "这一天没有可以连线的景点，先回行程页看看安排。",
+            "segments": [],
+            "tip": "",
+            "aiPowered": False,
+        }
+    names = [s.name for s in spots]
+    overhead = "、".join(names[:3]) + ("等" if len(names) > 3 else "")
+    overview = (
+        f"第 {req.day} 天{('（' + req.dayTitle + '）') if req.dayTitle else ''}"
+        f"主要走 {overhead}，一天下来约 {req.totalKm or 0:.1f} 公里、"
+        f"路上花 {req.totalMinutes or 0} 分钟。"
+    )
+    if req.weather:
+        overview += f"当天{req.weather}，出门前看一眼实时天气。"
+    segments = []
+    for idx, spot in enumerate(spots):
+        if idx == 0:
+            segments.append({
+                "from": "住处",
+                "to": spot.name,
+                "how": "建议早点出发，开园前后人最少",
+                "tip": "",
+            })
+            continue
+        segments.append({
+            "from": spots[idx - 1].name,
+            "to": spot.name,
+            "how": _route_how(float(spot.kmFromPrev or 0), int(spot.minsFromPrev or 0)),
+            "tip": "",
+        })
+    tip = "把最想去的放在上午，下午的行程留 30 分钟余量，临时有变动也不慌。"
+    return {"overview": overview, "segments": segments, "tip": tip, "aiPowered": False}
+
+
+ROUTE_GUIDE_SYSTEM_PROMPT = """你是本地向导，正在给游客讲今天这一条路线怎么走。
+用户会给你按顺序的景点、相邻两站的实测距离与耗时、当天总里程和天气。
+请输出 JSON：{"overview": "一两句话概括今天的路线节奏", "segments": [{"from": "上一站或住处", "to": "景点名", "how": "怎么过去 + 大概多久", "tip": "这一段值得提醒的一句，没有就空串"}], "tip": "一条全天的实用提醒"}
+要求：
+- segments 必须和用户给的景点顺序一一对应，数量与景点数相同，不要增删或改名；
+- how 要结合给的真实距离和分钟数，别自己编更大的数；
+- 语气口语、具体，不要空话套话，不要编造营业时间、票价。"""
+
+
+@router.post("/route-guide")
+async def ai_route_guide(req: RouteGuideRequest) -> dict[str, Any]:
+    """地图页「当日路线讲解」：把一天的动线讲成游客能照做的话。"""
+    fallback = _fallback_route_guide(req)
+    spots = [s for s in (req.spots or []) if (s.name or "").strip()]
+    if not DASHSCOPE_API_KEY or not spots:
+        return fallback
+
+    lines = [
+        f"城市：{req.city or '未提供'}",
+        f"第 {req.day} 天{('（' + req.dayTitle + '）') if req.dayTitle else ''}",
+        f"当天总里程：{req.totalKm or 0:.1f} 公里，路上共 {req.totalMinutes or 0} 分钟",
+    ]
+    if req.weather:
+        lines.append(f"天气：{req.weather}")
+    lines.append("景点顺序（含与上一站的距离）：")
+    for idx, spot in enumerate(spots):
+        if idx == 0:
+            lines.append(f"{idx + 1}. {spot.name}（第一站）")
+        else:
+            lines.append(
+                f"{idx + 1}. {spot.name}（距上一站 {spot.kmFromPrev or 0:.1f} 公里，"
+                f"约 {spot.minsFromPrev or 0} 分钟）"
+            )
+    messages = [
+        {"role": "system", "content": ROUTE_GUIDE_SYSTEM_PROMPT},
+        {"role": "user", "content": "\n".join(lines)},
+    ]
+    try:
+        content = await _call_qwen(messages, max_tokens=900, json_mode=True, timeout=25.0)
+        data = _loads_ai_json(content)
+    except Exception:
+        logger.exception("路线讲解生成失败，降级为本地模板")
+        return fallback
+
+    if not isinstance(data, dict):
+        return fallback
+    overview = str(data.get("overview") or "").strip() or fallback["overview"]
+    raw_segments = data.get("segments") if isinstance(data.get("segments"), list) else []
+    segments = []
+    for idx, seg in enumerate(raw_segments[: len(spots)]):
+        if not isinstance(seg, dict):
+            continue
+        segments.append(
+            {
+                "from": str(seg.get("from") or (spots[idx - 1].name if idx else "住处"))[:40],
+                "to": str(seg.get("to") or spots[idx].name)[:40],
+                "how": str(seg.get("how") or "")[:160],
+                "tip": str(seg.get("tip") or "")[:160],
+            }
+        )
+    # 模型少给了段落就用兜底的段落补齐，保证前端每站都有话说
+    if len(segments) < len(spots):
+        for idx in range(len(segments), len(spots)):
+            spot = spots[idx]
+            segments.append(
+                {
+                    "from": spots[idx - 1].name if idx else "住处",
+                    "to": spot.name,
+                    "how": _route_how(float(spot.kmFromPrev or 0), int(spot.minsFromPrev or 0)),
+                    "tip": "",
+                }
+            )
+    return {
+        "overview": overview,
+        "segments": segments,
+        "tip": str(data.get("tip") or fallback["tip"])[:160],
+        "aiPowered": True,
     }

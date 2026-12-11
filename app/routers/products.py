@@ -121,7 +121,13 @@ def list_hotel_cities() -> dict[str, Any]:
         """
     )
     cities = [
-        {"id": int(r["id"]), "name": r["name"], "hotelCount": int(r["hotel_count"])}
+        {
+            "id": int(r["id"]),
+            # 小程序 hotels.js 读的是 city.areaId；这里两个键都给，避免前后端叫法不一致
+            "areaId": int(r["id"]),
+            "name": r["name"],
+            "hotelCount": int(r["hotel_count"]),
+        }
         for r in rows
     ]
     return {"list": cities, "total": len(cities)}
@@ -1600,4 +1606,63 @@ def get_transfer_pricing(
         "availableInventory": int(row["available_inventory"]),
         "rulePayload": _loads(row["rule_payload"], []),
         "statusCode": row["status_code"],
+    }
+
+
+def _mask_nickname(value: Any) -> str:
+    """评价列表里的昵称：保留首尾各一个字，中间打码，别把真实昵称全量给陌生人看。"""
+    name = str(value or "").strip() or "游客"
+    if len(name) <= 2:
+        return name[:1] + "*"
+    return name[:1] + "*" * (len(name) - 2) + name[-1:]
+
+
+@router.get("/scenic-spots/{scenicSpotId}/reviews")
+def list_scenic_reviews(
+    scenic_spot_id: Annotated[
+        int, Path(alias="scenicSpotId", description="景点 ID，对应 scenic_spots.id。")
+    ],
+    limit: Annotated[
+        int,
+        Query(description="返回多少条最新评价，默认 3，最大 20。"),
+    ] = 3,
+):
+    """景点评价：只统计真实订单评价（order_reviews），没有就是 0 条，不造假。"""
+    limit = max(1, min(limit, 20))
+    rows = fetch_all(
+        """
+        SELECT r.rating, r.comment, r.tags, r.created_at, u.nickname
+        FROM order_reviews r
+        JOIN scenic_ticket_types t
+          ON t.id = r.product_id AND r.product_type_code = 'scenic_ticket'
+        LEFT JOIN users u ON u.id = r.user_id
+        WHERE t.scenic_spot_id = %s
+        ORDER BY r.created_at DESC, r.id DESC
+        LIMIT %s
+        """,
+        (scenic_spot_id, limit),
+    )
+    stat = fetch_one(
+        """
+        SELECT COUNT(*) AS total, AVG(r.rating) AS avg_rating
+        FROM order_reviews r
+        JOIN scenic_ticket_types t
+          ON t.id = r.product_id AND r.product_type_code = 'scenic_ticket'
+        WHERE t.scenic_spot_id = %s
+        """,
+        (scenic_spot_id,),
+    ) or {}
+    return {
+        "count": int(stat.get("total") or 0),
+        "average": round(float(stat.get("avg_rating") or 0), 1),
+        "reviews": [
+            {
+                "nickname": _mask_nickname(row["nickname"]),
+                "rating": int(row["rating"]),
+                "comment": row["comment"] or "",
+                "tags": [x for x in (row["tags"] or "").split(",") if x],
+                "createdAt": row["created_at"].strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            for row in rows
+        ],
     }
