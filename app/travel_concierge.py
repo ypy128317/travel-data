@@ -1432,6 +1432,13 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
             notes.append(f"预算超限，移除 {rec.get('name')}（¥{money(rec):.0f}）")
 
     final = total()
+    if final < low:
+        # 花不到预算往往是供给上限，不是算法少算，必须说清楚
+        notes.insert(
+            0,
+            f"该城市可订商品已排满（住宿+门票+接送合计 ¥{final:.0f}），"
+            f"剩余 ¥{budget - final:.0f} 建议留给餐饮、购物和临时交通",
+        )
     # budget_fit.after 与 plan.estimated_cost 必须是同一个数，
     # 否则前端会出现「预计 1490 / 实际 1572」的自相矛盾。
     plan["estimated_cost"] = round(final, 2)
