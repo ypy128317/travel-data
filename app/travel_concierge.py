@@ -1236,6 +1236,17 @@ def _traveler_ids(user_id: int | None, quantity: int) -> list[int]:
     return [int(row["id"]) for row in rows]
 
 
+_PACKAGE_TICKET_WORDS = ("家庭", "双人", "亲子", "情侣", "三人", "多人", "联票", "套票", "团体")
+
+
+def _ticket_quantity(name: Any, people: int) -> int:
+    """家庭票/亲子票/联票一张就覆盖同行人，按人数乘会多买票。"""
+    text = str(name or "")
+    if any(word in text for word in _PACKAGE_TICKET_WORDS):
+        return 1
+    return max(1, int(people))
+
+
 def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, Any]) -> dict[str, Any]:
     """把行程选品总价拉到预算的合理区间 [60%, 95%]，硬上限不超预算。
 
@@ -1264,7 +1275,9 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
         else:
             price = 0.0
         typ = rec.get("type")
-        if typ in ("scenic", "flight", "train", "bus"):
+        if typ == "scenic":
+            return price * _ticket_quantity(rec.get("name"), people)
+        if typ in ("flight", "train", "bus"):
             return price * people
         return price
 
@@ -1535,7 +1548,7 @@ def build_order_drafts(
                 "productTypeCode": order_type,
                 "productId": product_id,
                 "productName": product_name,
-                "quantity": int(task["partySize"]),
+                "quantity": _ticket_quantity(product_name, int(task["partySize"])),
                 "travelTime": f"{day} 09:00:00",
             }
         else:
