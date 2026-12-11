@@ -601,6 +601,14 @@ def _search_hotels(
     for cap in caps:
         rows = query(people, cap, "price ASC, inventoryId ASC")
         if rows:
+            # 同档位再补最贵的几间：只按 price ASC 取 8 条，等于永远只看得到
+            # 最便宜的房；预算 10000 时也只能订到 524 的大床房，这是
+            # 「预算一万只花两千」的一半原因。
+            seen = {int(r["inventoryId"]) for r in rows}
+            for row in query(people, cap, "price DESC, inventoryId ASC"):
+                if int(row["inventoryId"]) not in seen:
+                    rows.append(row)
+                    seen.add(int(row["inventoryId"]))
             break
 
     if not rows:
