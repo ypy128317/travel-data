@@ -1617,6 +1617,62 @@ def create_order(
     }
 
 
+class BatchOrderItem(BaseModel):
+    """单笔订单参数，字段与 OrderCreateRequest 一致。"""
+    orderTypeCode: str
+    sourceChannelCode: str
+    currencyCode: str
+    items: list[OrderCreateItem]
+    userCouponIds: list[int] = Field(default_factory=list)
+    usePoints: bool = False
+
+
+class BatchOrderRequest(BaseModel):
+    orders: list[BatchOrderItem] = Field(description="要批量创建的订单列表。")
+
+
+@router.post("/orders/batch")
+def create_orders_batch(
+    body: BatchOrderRequest,
+    current_user_id: Annotated[int, Depends(get_login_user_id)],
+):
+    """批量下单：逐笔复用 create_order 的完整业务规则，单笔失败不影响其他笔。
+
+    AI 全托管一次会生成多笔订单（门票/酒店/交通），逐个调用下单接口既慢又容易
+    因为一笔失败中断整条链路；这里在后端循环调用同一个 create_order，返回每笔
+    独立结果，前端据此只支付成功那些。
+    """
+    from fastapi import HTTPException as _HTTPException
+
+    results: list[dict[str, Any]] = []
+    for raw in body.orders:
+        try:
+            order = create_order(
+                OrderCreateRequest(
+                    orderTypeCode=raw.orderTypeCode,
+                    sourceChannelCode=raw.sourceChannelCode,
+                    currencyCode=raw.currencyCode,
+                    items=raw.items,
+                    userCouponIds=raw.userCouponIds,
+                    usePoints=raw.usePoints,
+                ),
+                current_user_id,
+            )
+            results.append({"ok": True, **order})
+        except _HTTPException as exc:
+            results.append({"ok": False, "message": str(exc.detail)[:120]})
+        except Exception as exc:
+            results.append({"ok": False, "message": f"下单失败：{type(exc).__name__}"})
+
+    success = [r for r in results if r.get("ok")]
+    return {
+        "total": len(results),
+        "successCount": len(success),
+        "failCount": len(results) - len(success),
+        "results": results,
+    }
+
+
 @router.get("/orders")
 def list_orders(
     current_user_id: Annotated[int, Depends(get_login_user_id)],
@@ -1951,8 +2007,8 @@ def pay_order(
     order = _ensure_order_owned(order_id, current_user_id)
     if order["status_code"] != "pending_payment":
         raise conflict("当前订单状态不允许发起支付")
-    if _decimal(order["payable_amount"]) <= Decimal("0.00"):
-        raise conflict("订单应付金额必须大于 0")
+    # 券/积分把应付抵到 0 的订单不需要真实支付，直接走完成路径，避免卡在待支付
+    is_free_order = _decimal(order["payable_amount"]) <= Decimal("0.00")
     pending_payment = fetch_one(
         """
         SELECT id, payment_no, amount, status_code, payment_method_code, created_at
@@ -1995,6 +2051,24 @@ def pay_order(
         )
     if pending_payment is None:
         raise conflict("支付记录创建失败")
+    if is_free_order:
+        if pending_payment["status_code"] == "pending":
+            free_now = local_now()
+            with db_cursor() as (_, cursor):
+                _complete_successful_payment(
+                    cursor, pending_payment["id"], free_now, free_now
+                )
+        return {
+            "paymentId": pending_payment["id"],
+            "paymentNo": pending_payment["payment_no"],
+            "orderId": order_id,
+            "amount": money(Decimal("0.00")),
+            "statusCode": "success",
+            "paymentMethodCode": pending_payment["payment_method_code"],
+            "freeOrder": True,
+            "message": "订单已全额抵扣，无需支付，已自动完成",
+            "paymentPayload": {},
+        }
     expire_time = pending_payment["created_at"] + timedelta(minutes=15)
     return {
         "paymentId": pending_payment["id"],

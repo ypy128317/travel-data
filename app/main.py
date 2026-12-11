@@ -35,7 +35,9 @@ from .routers import (
     products,
     refunds,
     trip,
+    trip_share,
     users,
+    wx,
 )
 
 app = FastAPI(
@@ -64,6 +66,15 @@ app.include_router(admin.router)
 app.include_router(admin_catalog.router)
 app.include_router(admin_audit.router)
 app.include_router(auth.router)
+app.include_router(trip_share.router)
+app.include_router(wx.router)
+
+# 兼容旧版小程序客户端：老版本代码请求 /api/v1/auth/*，缺这几个别名会导致
+# wx-config 404 → 前端判定「微信登录未开启」→ 不登录 → 全站 401 无响应
+app.add_api_route("/api/v1/auth/wx-config", auth.wx_config, methods=["GET"], include_in_schema=False)
+app.add_api_route("/api/v1/auth/wx-login", auth.wx_login, methods=["POST"], include_in_schema=False)
+app.add_api_route("/api/v1/auth/me", auth.me, methods=["GET"], include_in_schema=False)
+app.add_api_route("/api/v1/auth/logout", auth.logout, methods=["POST"], include_in_schema=False)
 app.include_router(notifications.router)
 app.include_router(coupons.router)
 

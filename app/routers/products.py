@@ -54,6 +54,54 @@ def _csv_or_none(values: list[str] | None) -> str | None:
     return ",".join(values) if values else None
 
 
+_TRANSPORT_TABLES = {
+    "flight": "flight_routes",
+    "train": "train_routes",
+    "bus": "bus_routes",
+}
+
+
+@router.get("/transport/routes")
+def transport_routes(type: str = Query("flight")) -> dict[str, Any]:
+    """交通线路：有哪些城市、哪些城市对。前端线路选择器用它渲染。"""
+    key = (type or "flight").strip().lower()
+    table = _TRANSPORT_TABLES.get(key)
+    if table is None:
+        raise bad_request("type 只能是 flight / train / bus")
+
+    rows = fetch_all(
+        f"""
+        SELECT departure_area_id AS dep, arrival_area_id AS arr
+        FROM {table}
+        WHERE status_code = 'active'
+        """
+    )
+    pairs = [
+        {"departureAreaId": int(r["dep"]), "arrivalAreaId": int(r["arr"])}
+        for r in rows
+        if r.get("dep") and r.get("arr")
+    ]
+    ids = sorted({p["departureAreaId"] for p in pairs} | {p["arrivalAreaId"] for p in pairs})
+    cities: list[dict[str, Any]] = []
+    if ids:
+        placeholders = ",".join(["%s"] * len(ids))
+        name_rows = fetch_all(
+            f"SELECT id, area_name, area_full_name FROM areas WHERE id IN ({placeholders})",
+            tuple(ids),
+        )
+        name_map: dict[int, str] = {}
+        for r in name_rows:
+            name = str(r.get("area_name") or "")
+            full = str(r.get("area_full_name") or "")
+            if name in {"市辖区", "市辖县"} and full:
+                name = full.split("/")[0]
+            name_map[int(r["id"])] = name
+        cities = [{"areaId": i, "name": name_map.get(i, str(i))} for i in ids]
+        cities.sort(key=lambda c: c["name"])
+
+    return {"type": key, "cities": cities, "pairs": pairs, "total": len(pairs)}
+
+
 @router.get("/hotels/cities")
 def list_hotel_cities() -> dict[str, Any]:
     """有在售酒店的城市目录，供酒店页城市筛选。
