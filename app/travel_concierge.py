@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 from datetime import date, datetime, time, timedelta
 from decimal import Decimal, ROUND_DOWN
@@ -609,6 +610,15 @@ def _search_hotels(
                 if int(row["inventoryId"]) not in seen:
                     rows.append(row)
                     seen.add(int(row["inventoryId"]))
+            # 再补一档"预算 70% 以内"的高档房：上一轮只在 cap 内取最贵，
+            # 等于把 5 星套房永远挡在供给之外，模型想推也推不了。
+            if budget is not None and float(budget) > 0:
+                premium_cap = float(budget) * 0.70
+                if cap is None or premium_cap > float(cap):
+                    for row in query(people, premium_cap, "price DESC, inventoryId ASC"):
+                        if int(row["inventoryId"]) not in seen:
+                            rows.append(row)
+                            seen.add(int(row["inventoryId"]))
             break
 
     if not rows:
@@ -644,8 +654,86 @@ def _search_hotels(
     ]
 
 
+_FAR_SCENIC_KM = 60.0
+_AREA_CENTER_CACHE: dict[int, tuple[float, float] | None] = {}
+
+
+def _km_between(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """两点球面距离（公里）。"""
+    radius = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = p2 - p1
+    dl = math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * radius * math.asin(math.sqrt(min(1.0, a)))
+
+
+def _area_center(area_id: int) -> tuple[float, float] | None:
+    """用同城景点的中位坐标当「市区中心」。
+
+    areas 表没有经纬度，只能这么取。中位数比平均值稳：
+    一个千岛湖（离市区 100 多公里）不会把中心拽偏。
+    """
+    if area_id in _AREA_CENTER_CACHE:
+        return _AREA_CENTER_CACHE[area_id]
+    rows = fetch_all(
+        """
+        SELECT latitude, longitude
+        FROM scenic_spots
+        WHERE area_id = %s AND status_code = 'active'
+          AND latitude IS NOT NULL AND longitude IS NOT NULL
+        """,
+        (area_id,),
+    )
+    lats = sorted(float(r["latitude"]) for r in rows)
+    lngs = sorted(float(r["longitude"]) for r in rows)
+    center = (lats[len(lats) // 2], lngs[len(lngs) // 2]) if lats and lngs else None
+    _AREA_CENTER_CACHE[area_id] = center
+    return center
+
+
+_MEAL_RATE_BY_CITY = {
+    "北京": 180, "上海": 180, "深圳": 170, "广州": 160, "杭州": 150, "三亚": 150,
+    "厦门": 140, "南京": 140, "苏州": 140, "青岛": 140, "成都": 130, "西安": 130,
+    "丽江": 130, "重庆": 120, "武汉": 120, "长沙": 120, "昆明": 120, "大理": 120,
+    "张家界": 120, "桂林": 110, "云南": 120,
+}
+
+
+def _meal_rate(city: str) -> int:
+    text = str(city or "")
+    for name, rate in _MEAL_RATE_BY_CITY.items():
+        if name in text:
+            return rate
+    return 120
+
+
+def _meal_estimate(city: str, people: int, days: int) -> dict[str, Any]:
+    """餐饮估算。
+
+    餐饮不是可下单商品，但"预算一万只花三千"会让用户以为算错了，
+    所以单独给一个人均口径的数，明确标注不计入可预订合计。
+    """
+    rate = _meal_rate(city)
+    persons = max(1, int(people or 1))
+    day_count = max(1, int(days or 1))
+    total = rate * persons * day_count
+    return {
+        "perPersonPerDay": rate,
+        "people": persons,
+        "days": day_count,
+        "total": total,
+        "note": f"按人均每日 ¥{rate} 估算（{persons} 人 × {day_count} 天），仅供参考，不可下单",
+    }
+
+
 def _search_scenics(
-    area_id: int, travel_date: str, min_inventory: int = 1, limit: int = 8
+    area_id: int,
+    travel_date: str,
+    min_inventory: int = 1,
+    limit: int = 8,
+    center: tuple[float, float] | None = None,
+    mentioned: str = "",
 ) -> list[dict[str, Any]]:
     rows = fetch_all(
         """
@@ -666,24 +754,51 @@ def _search_scenics(
         """,
         (travel_date, max(1, int(min_inventory)), area_id, limit),
     )
-    return [
-        {
-            "type": "scenic",
-            "refId": int(row["inventoryId"]),
-            "inventoryId": int(row["inventoryId"]),
-            "scenicSpotId": int(row["scenicSpotId"]),
-            "name": row["name"],
-            "price": float(row["price"]),
-            "travelDate": travel_date,
-            "rating": row.get("rating_code"),
-            "address": row.get("address"),
-            "latitude": float(row["latitude"]) if row.get("latitude") is not None else None,
-            "longitude": float(row["longitude"]) if row.get("longitude") is not None else None,
-            "openTime": f"{row.get('openTime') or ''}-{row.get('closeTime') or ''}".strip("-"),
-            "availableInventory": int(row["availableInventory"]),
-        }
-        for row in rows
-    ]
+    if center is None:
+        center = _area_center(area_id)
+    mentioned_text = str(mentioned or "")
+    result: list[dict[str, Any]] = []
+    for row in rows:
+        lat = float(row["latitude"]) if row.get("latitude") is not None else None
+        lng = float(row["longitude"]) if row.get("longitude") is not None else None
+        distance = (
+            _km_between(center[0], center[1], lat, lng)
+            if (center and lat is not None and lng is not None)
+            else None
+        )
+        if distance is not None and distance > _FAR_SCENIC_KM:
+            # 千岛湖这种远郊：默认不进市区多日行程，否则会出现
+            # 「D1 西湖漫步 + 千岛湖（单程 2 小时）」这种根本走不完的安排。
+            # 用户点名要去时（关键词命中）才保留。
+            scenic_name = str(row.get("scenic_name") or "")
+            # 用户点名要去（"想去千岛湖"）时保留：拿景点名前 2~4 字去原话里找，
+            # 比按标点切词可靠——切出来的 token 往往带着"想去""安排"这类动词。
+            explicit = bool(mentioned_text) and any(
+                scenic_name[:k] in mentioned_text
+                for k in (4, 3, 2)
+                if len(scenic_name) >= k
+            )
+            if not explicit:
+                continue
+        result.append(
+            {
+                "type": "scenic",
+                "refId": int(row["inventoryId"]),
+                "inventoryId": int(row["inventoryId"]),
+                "scenicSpotId": int(row["scenicSpotId"]),
+                "name": row["name"],
+                "price": float(row["price"]),
+                "travelDate": travel_date,
+                "rating": row.get("rating_code"),
+                "address": row.get("address"),
+                "latitude": lat,
+                "longitude": lng,
+                "distanceKm": round(distance, 1) if distance is not None else None,
+                "openTime": f"{row.get('openTime') or ''}-{row.get('closeTime') or ''}".strip("-"),
+                "availableInventory": int(row["availableInventory"]),
+            }
+        )
+    return result
 
 
 def _search_transfers(
@@ -839,6 +954,12 @@ def search_trip_supply(task: dict[str, Any]) -> dict[str, Any]:
         ),
     )
     scenics: list[dict[str, Any]] = []
+    try:
+        scenic_center = _area_center(int(destination_id))
+    except Exception:
+        scenic_center = None
+    # 用户原话里点到的景点（如「千岛湖」）要能突破远郊过滤
+    raw_input = str(task.get("rawInput") or "")
     current = parse_date(start, "startDate")
     end_day = parse_date(end, "endDate")
     while current <= end_day:
@@ -847,7 +968,11 @@ def search_trip_supply(task: dict[str, Any]) -> dict[str, Any]:
             safe(
                 f"景点 {day_text}",
                 lambda d=day_text: _search_scenics(
-                    int(destination_id), d, int(task.get("partySize") or 1)
+                    int(destination_id),
+                    d,
+                    int(task.get("partySize") or 1),
+                    center=scenic_center,
+                    mentioned=raw_input,
                 ),
             )
         )
@@ -1257,7 +1382,17 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
     if budget <= 0:
         return plan
     people = max(1, int(task.get("partySize") or 1))
-    low, high = budget * 0.60, budget * 0.95
+    # 餐饮单独估算：它不是可下单商品，但要占掉预算的一部分，
+    # 否则「预算一万」会按 100% 去凑可订商品，最后房费门票堆到吃紧。
+    meals = _meal_estimate(
+        task.get("destinationCity") or plan.get("city") or "",
+        people,
+        int(task.get("days") or len(plan.get("days_plan") or []) or 1),
+    )
+    plan["meals_budget"] = meals
+    meal_total = float(meals.get("total") or 0)
+    low = max(0.0, budget * 0.60 - meal_total)
+    high = max(0.0, budget * 0.95 - meal_total)
 
     price_map: dict[int, float] = {}
     for group in ("hotels", "scenics", "transfers", "transport"):
@@ -1297,6 +1432,18 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
                 continue
             seen.add(key)
             amount += money(rec)
+        # 住宿经常只写在 plan["hotels"]、没放进任何一天：
+        # 只遍历 days_plan 会把整块房费漏掉（5 人两间房 3760 被算成 0，
+        # 于是显示「预算一万只花了 1920」）。
+        for hotel in (plan.get("hotels") or []):
+            if not isinstance(hotel, dict):
+                continue
+            inv = hotel.get("inventoryId") or hotel.get("refId")
+            key = ("hotel", inv)
+            if inv is None or key in seen:
+                continue
+            seen.add(key)
+            amount += money(hotel)
         return amount
 
     before = total()
@@ -1334,9 +1481,10 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
     if before < low:
         if cur_hotel and hotels:
             other = before - money(cur_hotel)
-            # 住宿单独设 40% 上限：不能因为"总预算没花满"就把房费推到接近总预算，
-            # 否则 8000 的行程会出现 6772 的房费，吃光门票餐饮空间。
-            room_cap = min(high - other, budget * 0.40)
+            # 住宿上限：默认 55%。40% 太紧，预算一万也永远订不到 5 星
+            # （杭州江畔亲子套房 5080 正好被 40% 卡掉）。
+            # 真正的兜底是 high - other：房费再高也不能把门票/餐饮的钱吃光。
+            room_cap = min(high - other, budget * 0.55)
             cur_price = float(cur_hotel.get("price") or 0)
             affordable = [
                 h for h in hotels
@@ -1453,12 +1601,19 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
             notes.append(f"预算超限，移除 {rec.get('name')}（¥{money(rec):.0f}）")
 
     final = total()
+    if meal_total > 0:
+        notes.append(
+            f"餐饮按人均每日 ¥{meals['perPersonPerDay']} 估算共 ¥{meal_total:.0f}"
+            f"（{meals['people']} 人 × {meals['days']} 天，不计入可预订合计）"
+        )
     if final < low:
         # 花不到预算往往是供给上限，不是算法少算，必须说清楚
+        left = budget - final - meal_total
         notes.insert(
             0,
-            f"该城市可订商品已排满（住宿+门票+接送合计 ¥{final:.0f}），"
-            f"剩余 ¥{budget - final:.0f} 建议留给餐饮、购物和临时交通",
+            f"该城市可订商品已排满（住宿+门票+接送合计 ¥{final:.0f}）"
+            f"，加餐饮估算 ¥{meal_total:.0f} 共 ¥{final + meal_total:.0f}"
+            f"，预算 ¥{budget:.0f}，剩余 ¥{left:.0f} 建议留给市内交通和购物",
         )
     # budget_fit.after 与 plan.estimated_cost 必须是同一个数，
     # 否则前端会出现「预计 1490 / 实际 1572」的自相矛盾。
@@ -1469,6 +1624,8 @@ def _fit_budget(task: dict[str, Any], plan: dict[str, Any], supply: dict[str, An
         "budget": budget,
         "targetLow": round(low, 2),
         "targetHigh": round(high, 2),
+        "meals": meals,
+        "estimatedTotal": round(final + meal_total, 2),
         "adjusted": bool(notes),
         "notes": notes[:12],
     }
@@ -1524,11 +1681,14 @@ def build_order_drafts(
         seen.add(unique)
         product_name = str(rec.get("name") or order_type)[:200]
         if order_type == "hotel_room":
+            # 5 个人住 4 人房要订 2 间：报价里 roomsNeeded 已经是 2，
+            # 下单还写 1 就会少订一间，实付跟报价对不上。
+            rooms = max(1, int(rec.get("roomsNeeded") or 1))
             item = {
                 "productTypeCode": order_type,
                 "productId": product_id,
                 "productName": product_name,
-                "quantity": 1,
+                "quantity": rooms,
                 "checkInDate": rec.get("checkInDate") or task["startDate"],
                 "checkOutDate": rec.get("checkOutDate") or task["hotelCheckOutDate"],
             }
@@ -1794,6 +1954,9 @@ async def plan_trip_task(
     supply = search_trip_supply(task)
     plan = await generate_itinerary(task, supply)
     plan = _fit_budget(task, plan, supply)
+    # 可预订合计 + 餐饮估算，才是"这一趟大概花多少"
+    meal_total = float(((plan.get("meals_budget") or {}).get("total")) or 0)
+    plan["estimated_total"] = round(float(plan.get("estimated_cost") or 0) + meal_total, 2)
     plan["city"] = task["destinationCity"]
     plan["days"] = task["days"]
     plan["budget"] = task["budget"]
